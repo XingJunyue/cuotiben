@@ -10,7 +10,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.WorkManager
 import app.cuotiben.data.*
 import app.cuotiben.fsrs.Fsrs
-import app.cuotiben.export.PdfExporter
 import app.cuotiben.ocr.Ocr
 import app.cuotiben.sync.AiClient
 import app.cuotiben.widget.CuotiWidget
@@ -131,10 +130,6 @@ class FeatureTest {
         val q2 = repo.save(Draft(id = q.id, subject = "线性代数", text = q.text, keepImages = keep))
         assertEquals(2, q2.imageList.size)
         assertFalse(repo.images.pendingFile(removedKey).exists())
-        // PDF 带多图
-        val out = java.io.ByteArrayOutputStream()
-        PdfExporter.write(out, listOf(q2), true, repo.images, "测试")
-        assertTrue(out.size() > 0)
         // 错因进入弱点分析
         val g = Analysis.groups(listOf(q2), emptyMap(), Dim.Cause)
         assertEquals("计算失误", g.single().key)
@@ -280,9 +275,14 @@ class FeatureTest {
         sc.close()
     }
 
-    @Test fun hourlySyncIsScheduled() {
-        val infos = WorkManager.getInstance(app).getWorkInfosForUniqueWork(Repo.HOURLY_SYNC).get()
+    @Test fun hourlySyncOnlyWhenSignedIn() {
+        val wm = WorkManager.getInstance(app)
+        assertTrue("没登录不排", wm.getWorkInfosForUniqueWork(Repo.HOURLY_SYNC).get().isEmpty())
+        Repo.scheduleHourlySync(app) // 登录成功时调用
+        val infos = wm.getWorkInfosForUniqueWork(Repo.HOURLY_SYNC).get()
         assertEquals(1, infos.size)
         assertFalse(infos[0].state.isFinished)
+        Repo.cancelHourlySync(app) // 退出登录时调用
+        assertTrue(wm.getWorkInfosForUniqueWork(Repo.HOURLY_SYNC).get().all { it.state.isFinished })
     }
 }

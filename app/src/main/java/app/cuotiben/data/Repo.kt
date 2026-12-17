@@ -899,7 +899,7 @@ class Repo(private val ctx: Context) {
             return arr
         }
 
-        /** 每小时自动同步一次（需联网）；没登录时只刷新小组件。 */
+        /** 每小时自动同步一次（需联网）。登录成功时排上，退出登录时取消。 */
         fun scheduleHourlySync(ctx: Context) {
             val req = PeriodicWorkRequestBuilder<SyncWorker>(1, TimeUnit.HOURS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -908,6 +908,8 @@ class Repo(private val ctx: Context) {
             WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(HOURLY_SYNC, ExistingPeriodicWorkPolicy.KEEP, req)
         }
         const val HOURLY_SYNC = "sync-hourly"
+
+        fun cancelHourlySync(ctx: Context) { WorkManager.getInstance(ctx).cancelUniqueWork(HOURLY_SYNC) }
 
         /** 一本笔记本到这么多来源就换下一本（上限约 300） */
         const val NB_ROTATE_AT = 280

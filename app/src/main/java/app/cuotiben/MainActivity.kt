@@ -141,7 +141,7 @@ class MainActivity : ComponentActivity() {
                 val res = Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(r.data)
                 repo.prefs.signedIn = res.accessToken != null
                 GoogleAuth.emailOf(res)?.let { repo.prefs.account = it }
-                if (repo.prefs.signedIn) { repo.prefs.syncError = ""; nav.say("已登录，正在同步"); repo.requestSync() }
+                if (repo.prefs.signedIn) { repo.prefs.syncError = ""; nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) } }
             }.onFailure { repo.prefs.syncError = authError(it) }
         }
         val nbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r: ActivityResult ->
@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
                         if (res.hasResolution()) driveLauncher.launch(IntentSenderRequest.Builder(res.pendingIntent!!.intentSender).build())
                         else {
                             repo.prefs.signedIn = true; GoogleAuth.emailOf(res)?.let { repo.prefs.account = it }
-                            repo.prefs.syncError = ""; nav.say("已登录，正在同步"); repo.requestSync()
+                            repo.prefs.syncError = ""; nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) }
                         }
                     }
                     .onFailure { repo.prefs.syncError = authError(it) }
@@ -173,6 +173,7 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 runCatching { repo.driveToken()?.let { GoogleAuth.invalidate(this@MainActivity, it) } }
                 repo.prefs.signedIn = false; repo.prefs.notebookAuthorized = false; nav.say("已退出，本地错题仍保留")
+                runCatching { app.cuotiben.data.Repo.cancelHourlySync(this@MainActivity) }
             }
         }
         nav.authorizeNotebook = {
