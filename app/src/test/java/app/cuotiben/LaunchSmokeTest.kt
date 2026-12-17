@@ -184,8 +184,12 @@ class LaunchSmokeTest {
         val n0 = runBlocking { app.repo.dao.all().size }
         compose.onNodeWithText("存成错题").performClick()
         compose.waitUntil(5000) { runBlocking { app.repo.dao.all().size } == n0 + 1 }
+        // 存完（挪对话、删临时数据）才会跳到新题目的对话
+        var opened = false
+        runCatching { compose.waitUntil(5000) { compose.activityRule.scenario.onActivity { a -> opened = a.nav.thread == null && a.nav.stack.lastOrNull() is Route.Detail }; opened } }
         compose.waitForIdle()
         compose.activityRule.scenario.onActivity { assertEquals(null, it.nav.thread); assertTrue(it.nav.stack.lastOrNull() is Route.Detail) }
+        assertTrue("对话应挪进新题", runBlocking { app.repo.dao.chatFor(fid).isEmpty() })
         pop()
         compose.activityRule.scenario.onActivity { it.nav.stack.clear(); it.nav.tab = 0 }
         compose.waitForIdle()

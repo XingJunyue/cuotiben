@@ -9,8 +9,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import androidx.test.ext.junit.runners.AndroidJUnit4
 
-/** 书架：按科目分本、计数、「未分类」、排序；随手问的纯函数。 */
+/** 书架：按科目分本、计数、「未分类」、排序；随手问的纯函数（JSON 要 Robolectric）。 */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34])
 class ShelfTest {
     private val now = 1_000_000_000_000L
     private val day = 24L * 3600 * 1000
