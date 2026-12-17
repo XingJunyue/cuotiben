@@ -10,7 +10,7 @@ import org.json.JSONObject
 
 /**
  * 笔记本官方 REST（https://notebook.googleapis.com/v1）。
- * 只用到 notebooks.create/list 与 sources.create/upload；没有对话/查询接口，问答交给网页。
+ * 只用到 notebooks.create/list/get 与 sources.list/upload；没有对话/查询接口，问答交给网页。
  * CreateSource 配额 20 次/分钟：调用之间至少间隔 3.2 秒，429 RESOURCE_EXHAUSTED 指数退避。
  */
 class NotebookApi(private val token: String, private val project: String) {
@@ -47,7 +47,9 @@ class NotebookApi(private val token: String, private val project: String) {
         lastCreate = System.currentTimeMillis()
     }
 
-    suspend fun findByName(displayName: String): String? {
+    /** 自己名下的全部笔记本：displayName → name（notebooks/UUID）。 */
+    suspend fun listOwned(): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
         var page: String? = null
         do {
             val u = "$base/notebooks".toHttpUrl().newBuilder().addQueryParameter("pageSize", "100")
@@ -57,12 +59,29 @@ class NotebookApi(private val token: String, private val project: String) {
             val arr = o.optJSONArray("notebooks")
             for (i in 0 until (arr?.length() ?: 0)) {
                 val n = arr!!.getJSONObject(i)
-                if (n.optString("displayName") == displayName) return n.getString("name")
+                out[n.optString("displayName")] = n.getString("name")
             }
             page = o.optString("nextPageToken").takeIf { it.isNotEmpty() }
         } while (page != null)
-        return null
+        return out
     }
+
+    suspend fun findByName(displayName: String): String? = listOwned()[displayName]
+
+    /** 笔记本里现有来源数；接口拿不到时返回 null。 */
+    suspend fun sourceCount(notebook: String): Int? = runCatching {
+        val o = withBackoff { exec(Request.Builder().url("$base/$notebook").get()) }
+        o.optJSONArray("sources")?.length()?.let { return@runCatching it }
+        var n = 0; var page: String? = null
+        do {
+            val u = "$base/$notebook/sources".toHttpUrl().newBuilder().addQueryParameter("pageSize", "100")
+                .apply { page?.let { addQueryParameter("pageToken", it) } }.build()
+            val r = withBackoff { exec(Request.Builder().url(u).get()) }
+            n += r.optJSONArray("sources")?.length() ?: 0
+            page = r.optString("nextPageToken").takeIf { it.isNotEmpty() }
+        } while (page != null)
+        n
+    }.getOrNull()
 
     suspend fun create(displayName: String): String =
         withBackoff { exec(Request.Builder().url("$base/notebooks").post(JSONObject().put("display_name", displayName).toString().toRequestBody(json))) }
@@ -76,13 +95,13 @@ class NotebookApi(private val token: String, private val project: String) {
         return withBackoff { exec(Request.Builder().url("$base/$notebook/sources").post(body.toString().toRequestBody(json))) }.optString("name")
     }
 
-    /** 图片来源（multipart 上传，带显示名）。 */
-    suspend fun addImage(notebook: String, title: String, jpeg: ByteArray): String {
+    /** 文件来源（PDF / 图片，multipart 上传，带显示名）。返回 source name。 */
+    suspend fun addFile(notebook: String, title: String, bytes: ByteArray, mime: String): String {
         pace()
         val meta = JSONObject().put("source", JSONObject().put("display_name", title))
         val body = MultipartBody.Builder().setType("multipart/related".toMediaType())
             .addPart(meta.toString().toRequestBody(json))
-            .addPart(jpeg.toRequestBody("image/jpeg".toMediaType()))
+            .addPart(bytes.toRequestBody(mime.toMediaType()))
             .build()
         val o = withBackoff { exec(Request.Builder().url("$uploadBase/$notebook/sources:upload?uploadType=multipart").post(body)) }
         return o.optJSONObject("source")?.optString("name") ?: ""

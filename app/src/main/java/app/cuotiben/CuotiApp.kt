@@ -44,6 +44,7 @@ class CuotiApp : Application() {
             nm.createNotificationChannel(NotificationChannel(Reminder.CHANNEL, "每日复习提醒", NotificationManager.IMPORTANCE_DEFAULT))
         }
         step("每日提醒") { if (_repo != null) Reminder.scheduleOrThrow(this) }
+        step("笔记本每日上传") { Repo.scheduleNotebook(this) }
     }
 }
 

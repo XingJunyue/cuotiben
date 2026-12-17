@@ -8,19 +8,20 @@
 - 考前模式：设定考试日期与学科，每天的目标 = 到期题 + 平分的考前未复习题（弱点优先）。
 - 导出：PDF（可选答案）、JSON 备份与导入。
 - 存储：Google Drive appDataFolder 为准；本地 Room 仅缓存，缩略图 LRU 上限 50 MB。
-- 笔记本：保存时后台把题目作为来源上传到「错题本 · 学科」笔记本；「问助手」复制提示词并打开网页；分享回来的文字挂到题目上。
+- 笔记本：保存/修改的题按学科排队，每天（约 21:30 后、有网时，WorkManager）合并成**一份 PDF 来源**上传到「错题本 · 学科」笔记本（每题一页、含题图与文字，标题如「数学 错题 2026-12-17 (5题)」，修改过的题标「修订」）。笔记本来源上限约 300：一本到 280 个来源自动新建「错题本 · 数学 (2)」并改用最新的一本。「问助手」先复制提示词，立即把该学科排队的题（含当前题）传上去——学科还没有笔记本就先建——再用 Chrome Custom Tab 直接打开该笔记本页面；分享回来的文字挂到题目上。
 - 自定义讲解：OpenAI 兼容接口（讲解、举一反三、自动识别知识点），密钥存于 EncryptedSharedPreferences。
 
-## 需要你在 Google Cloud 配置的东西
+## Google Cloud 配置（已完成）
 
-1. 新建（或选一个）GCP 项目，启用 **Google Drive API**；如需笔记本，再启用 **Gemini Notebook API**（预览版，仅个人账号）。
-2. OAuth 同意屏幕：外部 / 测试模式，把 422537976xingjunyue@gmail.com（应用默认账号）加为测试用户；如要用其他账号，也一并加入；添加 scope
-   `https://www.googleapis.com/auth/drive.appdata` 与 `https://www.googleapis.com/auth/notebook`。
-3. 凭据 → 创建 OAuth 客户端 ID → **Android**：
-   - 包名：`app.cuotiben`
-   - SHA-1：`3F:35:B0:E9:F6:45:16:78:BA:7E:E8:03:60:99:D3:59:7B:A2:AE:98`（仓库 `signing/debug.keystore`，所有 CI 包都用它签名）
-4. 应用内「我的 → 笔记本」可填 GCP 项目 ID（作为 `x-goog-user-project` 请求头）。笔记本网页地址模板默认
-   `https://notebooklm.google.com/notebook/{id}`，如有变化可在设置里改。
+- GCP 项目：`cuotiben-518008`（项目号 `536250600386`），归属 422537976xingjunyue@gmail.com。应用默认把它作为 `x-goog-user-project` 请求头（「我的 → 笔记本」里可改）。
+- Android OAuth 客户端：`536250600386-u684roq7c1ob57p38ec22n6l56so5u6d.apps.googleusercontent.com`
+  - 包名：`app.cuotiben`
+  - SHA-1：`3F:35:B0:E9:F6:45:16:78:BA:7E:E8:03:60:99:D3:59:7B:A2:AE:98`（仓库 `signing/debug.keystore`，所有 CI 包都用它签名）
+  - 用的是 Identity `AuthorizationClient`，靠包名 + SHA-1 匹配客户端，代码里不需要写客户端 ID。
+- 需启用 **Google Drive API**；如需笔记本，再启用 **Gemini Notebook API**（预览版，仅个人账号）。
+- OAuth 同意屏幕：外部 / 测试模式，测试用户含 422537976xingjunyue@gmail.com（应用默认账号；要用其他账号也一并加入）；scope
+  `https://www.googleapis.com/auth/drive.appdata` 与 `https://www.googleapis.com/auth/notebook`。
+- 笔记本网页地址模板默认 `https://notebook.google.com/notebook/{id}`（`{id}` = API 名 `notebooks/` 后面的 UUID；notebooklm.google.com 已 301 到这里），设置里可改。
 
 ## 构建
 CI（`.github/workflows/build.yml`）在 push 到 main 时跑单元测试、打包，并发布 `build-N` Release（附 APK）。

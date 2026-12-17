@@ -40,6 +40,10 @@ class LaunchSmokeTest {
         assertTrue("init errors: " + app.initErrors.map { it.first + ": " + it.second }, app.initErrors.isEmpty())
         assertTrue(app.repoReady)
         assertEquals(Prefs.DEFAULT_ACCOUNT, app.repo.prefs.account)
+        assertEquals("cuotiben-518008", app.repo.prefs.gcpProject)
+        app.repo.prefs.notebookMap = "{\"数学\":\"notebooks/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab\"}"
+        assertEquals("https://notebook.google.com/notebook/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab", app.repo.notebookUrl("数学"))
+        app.repo.prefs.notebookMap = "{}"
         compose.waitForIdle()
         assertTrue("底栏没出来", compose.onAllNodesWithText("我的", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
         println("SMOKE MainActivity launched, Compose root present")

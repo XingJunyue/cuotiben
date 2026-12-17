@@ -11,10 +11,14 @@ import androidx.security.crypto.MasterKey
 /** 设置：普通项在 SharedPreferences，API Key 在 EncryptedSharedPreferences。均为 Compose 可观察状态。 */
 class Prefs(ctx: Context) {
     private val sp: SharedPreferences = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val secure: SharedPreferences? = openSecure(ctx)
+    private val secure: SharedPreferences = openSecure(ctx)
 
     companion object {
         const val DEFAULT_ACCOUNT = "422537976xingjunyue@gmail.com"
+        /** OAuth 所在 GCP 项目（项目号 536250600386），作为 x-goog-user-project 默认值 */
+        const val DEFAULT_GCP_PROJECT = "cuotiben-518008"
+        const val DEFAULT_NB_URL = "https://notebook.google.com/notebook/{id}"
+        private const val OLD_NB_URL = "https://notebooklm.google.com/notebook/{id}"
         private const val OLD_DEFAULT_ACCOUNT = "orlando422537976@gmail.com"
 
         private fun tryOpen(ctx: Context): SharedPreferences {
@@ -66,12 +70,14 @@ class Prefs(ctx: Context) {
     var notebookEnabled: Boolean get() = _nbEnabled.v; set(x) = _nbEnabled.set(x)
     private val _nbAuthorized = B("nbAuthorized", false)
     var notebookAuthorized: Boolean get() = _nbAuthorized.v; set(x) = _nbAuthorized.set(x)
-    private val _gcp = S("gcpProject", "")
+    private val _gcp = S("gcpProject", DEFAULT_GCP_PROJECT)
     var gcpProject: String get() = _gcp.v; set(x) = _gcp.set(x.trim())
-    private val _nbUrl = S("nbUrl", "https://notebooklm.google.com/notebook/{id}")
+    private val _nbUrl = S("nbUrl", DEFAULT_NB_URL)
     var notebookUrlTemplate: String get() = _nbUrl.v; set(x) = _nbUrl.set(x.trim())
-    private val _nbMap = S("nbMap", "{}")
+    private val _nbMap = S("nbMap", "{}") // 学科 → 当前（最新）笔记本 name
     var notebookMap: String get() = _nbMap.v; set(x) = _nbMap.set(x)
+    private val _nbMeta = S("nbMeta", "{}") // 学科 → {idx, count}：第几本、已有来源数
+    var notebookMeta: String get() = _nbMeta.v; set(x) = _nbMeta.set(x)
     private val _nbError = S("nbError", "")
     var notebookError: String get() = _nbError.v; set(x) = _nbError.set(x)
     private val _lastAsk = S("lastAsk", "")
@@ -114,5 +120,7 @@ class Prefs(ctx: Context) {
     init {
         // 旧版本的默认账号：未登录时迁移到新默认账号（已登录的不动）
         if (account == OLD_DEFAULT_ACCOUNT && !signedIn) account = DEFAULT_ACCOUNT
+        // notebooklm.google.com 已 301 到 notebook.google.com
+        if (notebookUrlTemplate == OLD_NB_URL) notebookUrlTemplate = DEFAULT_NB_URL
     }
 }

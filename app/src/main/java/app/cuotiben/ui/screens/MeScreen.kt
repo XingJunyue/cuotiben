@@ -123,13 +123,13 @@ fun MeScreen() {
 
             // —— 笔记本 ——
             SectionHead("笔记本", if (p.notebookEnabled) (if (nbPending > 0) "$nbPending 题待上传" else "已同步") else "未开启")
-            Toggle("保存时上传到笔记本", "每个学科一本，问助手时直接打开", p.notebookEnabled) {
+            Toggle("保存时上传到笔记本", "每个学科一本；每天合并成一份 PDF 上传，问助手时立即上传", p.notebookEnabled) {
                 p.notebookEnabled = it
                 if (it && !p.notebookAuthorized) nav.authorizeNotebook()
                 if (it) repo.requestSync()
             }
             if (p.notebookEnabled) {
-                LineField("GCP 项目 ID（可选）", p.gcpProject, { p.gcpProject = it }, placeholder = "用于 x-goog-user-project 请求头", singleLine = true)
+                LineField("GCP 项目 ID", p.gcpProject, { p.gcpProject = it }, placeholder = "用于 x-goog-user-project 请求头，默认 ${app.cuotiben.data.Prefs.DEFAULT_GCP_PROJECT}", singleLine = true)
                 LineField("笔记本网页地址", p.notebookUrlTemplate, { p.notebookUrlTemplate = it }, singleLine = true, style = Type.rowTitle)
                 if (!p.notebookAuthorized) TextLink("授权笔记本", Modifier.align(Alignment.Start)) { nav.authorizeNotebook() }
                 if (p.notebookError.isNotEmpty()) ErrorLine(p.notebookError) { if (!p.notebookAuthorized) nav.authorizeNotebook() else repo.requestSync() }

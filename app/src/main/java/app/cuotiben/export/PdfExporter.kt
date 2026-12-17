@@ -17,7 +17,16 @@ import java.io.OutputStream
 object PdfExporter {
     private const val W = 595; private const val H = 842; private const val M = 48f
 
-    fun write(out: OutputStream, qs: List<Question>, includeAnswers: Boolean, images: ImageStore, title: String) {
+    /**
+     * @param onePerPage 每题单独一页（笔记本批量来源用）
+     * @param revisedIds 这些题标「修订」
+     * @param imageOf 题图字节（默认取本地原图/缩略图）
+     */
+    fun write(
+        out: OutputStream, qs: List<Question>, includeAnswers: Boolean, images: ImageStore, title: String,
+        onePerPage: Boolean = false, revisedIds: Set<String> = emptySet(),
+        imageOf: (Question) -> ByteArray? = { images.bestLocalBytes(it.id) },
+    ) {
         val doc = PdfDocument()
         val ink = LightHatch.ink.toArgb(); val sec = LightHatch.secondary.toArgb(); val hair = LightHatch.hairline.toArgb()
         val titleP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; textSize = 20f; typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD) }
@@ -63,17 +72,19 @@ object PdfExporter {
         page!!.canvas.drawText(title, M, y + 18f, titleP); y += 30f
         page!!.canvas.drawText("共 ${qs.size} 题 · 导出于 ${Repo.day(System.currentTimeMillis())}" + if (includeAnswers) " · 含答案" else " · 不含答案", M, y + 8f, capsP); y += 22f
 
-        for (q in qs) {
+        for ((qi, q) in qs.withIndex()) {
+            if (onePerPage && qi > 0) newPage()
             ensure(60f)
             page!!.canvas.drawLine(M, y, W - M, y, line); y += 14f
-            page!!.canvas.drawText("No. ${q.serial}  ${q.subject}", M, y + 11f, headP)
+            val revised = q.id in revisedIds
+            page!!.canvas.drawText("No. ${q.serial}  ${q.subject}" + if (revised) "  （修订 ${Repo.day(q.updatedAt)}）" else "", M, y + 11f, headP)
             val meta = Repo.day(q.createdAt) + if (q.knowledgeList.isNotEmpty()) " · " + q.knowledgeList.joinToString("、") else ""
             page!!.canvas.drawText(meta, W - M - capsP.measureText(meta), y + 10f, capsP)
             y += 20f
             block(q.text, bodyP)
-            if (q.hasImage) images.bestLocalBytes(q.id)?.let { b ->
+            if (q.hasImage) imageOf(q)?.let { b ->
                 BitmapFactory.decodeByteArray(b, 0, b.size)?.let { bmp ->
-                    val maxH = 300f
+                    val maxH = if (onePerPage) 420f else 300f
                     val scale = minOf(cw / bmp.width.toFloat(), maxH / bmp.height)
                     val iw = bmp.width * scale; val ih = bmp.height * scale
                     ensure(ih + 8f)
@@ -83,6 +94,7 @@ object PdfExporter {
                 }
             }
             if (includeAnswers) {
+                if (onePerPage) labeled("标签", q.tagList.joinToString("、"))
                 labeled("我的错解", q.wrongAnswer)
                 labeled("正确答案", q.correctAnswer)
                 labeled("笔记", q.note)

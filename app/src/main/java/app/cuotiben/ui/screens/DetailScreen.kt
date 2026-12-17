@@ -54,6 +54,7 @@ fun DetailScreen(id: String) {
     var aiKind by remember { mutableStateOf<AiKind?>(null) }
     var aiText by remember { mutableStateOf("") }
     var aiBusy by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
     var aiError by remember { mutableStateOf<String?>(null) }
     var tagBusy by remember { mutableStateOf(false) }
     val now = System.currentTimeMillis()
@@ -105,10 +106,17 @@ fun DetailScreen(id: String) {
             Spacer(Modifier.height(Space.s14))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 RoundKey(Glyph.Ask, "问助手", label = "问助手") {
-                    val (prompt, url) = repo.askAssistant(q)
-                    nav.copy(prompt)
-                    nav.say(if (repo.notebookUrl(q.subject) == null) "提示词已复制；笔记本还没建好，先打开首页" else "提示词已复制，粘贴到对话框即可")
-                    nav.openUrl(url)
+                    if (asking) return@RoundKey
+                    nav.copy(repo.askPrompt(q))
+                    asking = true
+                    nav.say("提示词已复制，正在把这道题放进笔记本…")
+                    scope.launch {
+                        val r = runCatching { repo.askAssistant(q) }.getOrNull()
+                        asking = false
+                        if (r == null) { nav.say("笔记本暂时连不上，提示词已复制"); return@launch }
+                        nav.say(r.message)
+                        if (r.needAuth) nav.authorizeNotebook() else nav.openUrl(r.url)
+                    }
                 }
                 if (repo.prefs.aiConfigured) {
                     RoundKey(Glyph.Spark, "讲解", label = "讲解") { runAi(AiKind.Explain) }

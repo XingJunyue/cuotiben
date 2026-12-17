@@ -135,8 +135,7 @@ class Repo(private val ctx: Context) {
             }
             prefs.lastSync = System.currentTimeMillis()
             prefs.syncError = ""
-            val nbRetry = if (prefs.notebookEnabled && prefs.notebookAuthorized) syncNotebook(token) else false
-            nbRetry
+            false // 笔记本改为每日批量（NotebookWorker）与问助手时即时上传
         } catch (e: NeedSignIn) {
             prefs.syncError = "需要重新登录 Google 账号"; false
         } catch (e: HttpError) {
@@ -188,20 +187,52 @@ class Repo(private val ctx: Context) {
 
     // ——————————————— 笔记本 ———————————————
 
-    private fun nbDisplay(subject: String) = "错题本 · $subject"
+    private val nbLock = Mutex()
 
+    /** 第 n 本：「错题本 · 数学」「错题本 · 数学 (2)」… */
+    private fun nbDisplay(subject: String, n: Int = 1) = "错题本 · $subject" + if (n > 1) " ($n)" else ""
+
+    private fun meta(subject: String): JSONObject = JSONObject(prefs.notebookMeta).optJSONObject(subject) ?: JSONObject()
+    private fun setMeta(subject: String, name: String, idx: Int, count: Int) {
+        prefs.notebookMap = JSONObject(prefs.notebookMap).put(subject, name).toString()
+        prefs.notebookMeta = JSONObject(prefs.notebookMeta).put(subject, JSONObject().put("idx", idx).put("count", count)).toString()
+    }
+
+    /** 当前学科该用的笔记本：没有就找/建；满 [NB_ROTATE_AT] 个来源就新建下一本。 */
     private suspend fun ensureNotebook(api: NotebookApi, subject: String): String {
-        val map = JSONObject(prefs.notebookMap)
-        map.optString(subject).takeIf { it.isNotEmpty() }?.let { return it }
-        val name = api.findByName(nbDisplay(subject)) ?: api.create(nbDisplay(subject))
-        prefs.notebookMap = map.put(subject, name).toString()
-        return name
+        var name = JSONObject(prefs.notebookMap).optString(subject).takeIf { it.isNotEmpty() }
+        if (name == null || !meta(subject).has("idx")) {
+            val owned = api.listOwned()
+            var n = 1; var found: String? = null; var foundIdx = 1
+            while (n < 1000) { val nm = owned[nbDisplay(subject, n)] ?: break; found = nm; foundIdx = n; n++ }
+            if (found == null && name != null) { found = name; foundIdx = 1 } // 旧版建的，名字被改过
+            if (found != null) setMeta(subject, found, foundIdx, api.sourceCount(found) ?: 0)
+            else setMeta(subject, api.create(nbDisplay(subject)), 1, 0)
+            name = JSONObject(prefs.notebookMap).getString(subject)
+        }
+        val m = meta(subject)
+        if (m.optInt("count") >= NB_ROTATE_AT) {
+            val idx = m.optInt("idx", 1) + 1
+            val title = nbDisplay(subject, idx)
+            val next = api.findByName(title) ?: api.create(title)
+            setMeta(subject, next, idx, api.sourceCount(next) ?: 0)
+            return next
+        }
+        return name!!
+    }
+
+    private fun bumpCount(subject: String) {
+        val m = meta(subject)
+        setMeta(subject, JSONObject(prefs.notebookMap).getString(subject), m.optInt("idx", 1), m.optInt("count") + 1)
     }
 
     fun notebookUrl(subject: String): String? {
         val name = JSONObject(prefs.notebookMap).optString(subject).takeIf { it.isNotEmpty() } ?: return null
         return prefs.notebookUrlTemplate.replace("{id}", name.removePrefix("notebooks/"))
     }
+
+    private fun notebookHome(): String =
+        prefs.notebookUrlTemplate.substringBefore("/notebook/{id}").substringBefore("{id}").trimEnd('/').ifEmpty { "https://notebook.google.com" }
 
     fun markdown(q: Question): String = buildString {
         append("# 错题 No.${q.serial} · ${q.subject}\n\n")
@@ -214,45 +245,87 @@ class Repo(private val ctx: Context) {
         if (q.tagList.isNotEmpty()) append("标签：${q.tagList.joinToString("、")}\n")
     }
 
-    /** 返回 true = 需要稍后重试。 */
-    private suspend fun syncNotebook(driveTok: String): Boolean {
-        val pending = dao.notebookPending()
-        if (pending.isEmpty()) { prefs.notebookError = ""; return false }
+    /**
+     * 批量上传：把排队的题（新题 + 修订）按学科合成一份 PDF 来源（每题一页），一个学科一天一份。
+     * [subject] 为 null 时处理全部学科（每日任务）；否则只处理该学科，并保证该学科的笔记本存在（问助手用）。
+     * 返回 true = 需要稍后重试。
+     */
+    suspend fun flushNotebook(subject: String? = null): Boolean = withContext(Dispatchers.IO) {
+      nbLock.withLock {
+        val pending = dao.notebookPending().filter { subject == null || it.subject == subject }
+        if (pending.isEmpty() && subject == null) { prefs.notebookError = ""; return@withLock false }
         val tok = GoogleAuth.token(ctx, GoogleAuth.NOTEBOOK, prefs.account)
-        if (tok == null) { prefs.notebookError = "笔记本需要重新授权（在「我的」里点一下授权）"; return false }
+        if (tok == null) { prefs.notebookError = "笔记本需要重新授权（在「我的」里点一下授权）"; return@withLock false }
         val api = NotebookApi(tok, prefs.gcpProject)
         try {
-            for (q in pending) {
-                val nb = ensureNotebook(api, q.subject)
-                val title = "No.${q.serial} · ${q.subject} · ${day(q.createdAt)}" + if (q.notebookSource != null) " · 修订 ${day(q.updatedAt)}" else ""
-                val src = api.addText(nb, title, markdown(q))
-                if (q.hasImage) {
-                    val bytes = images.bestLocalBytes(q.id) ?: q.imageDriveId?.let { runCatching { Drive(driveTok).download(it) }.getOrNull() }
-                    if (bytes != null) api.addImage(nb, "$title · 题图", bytes)
+            val subjects = (listOfNotNull(subject) + pending.map { it.subject }).distinct()
+            val driveTok = if (pending.any { it.hasImage && images.bestLocalBytes(it.id) == null }) runCatching { driveToken() }.getOrNull() else null
+            for (s in subjects) {
+                var nb = ensureNotebook(api, s)
+                val qs = pending.filter { it.subject == s }.sortedBy { it.serial }
+                if (qs.isEmpty()) continue
+                val imgs = qs.filter { it.hasImage }.associate { q ->
+                    q.id to (images.bestLocalBytes(q.id) ?: q.imageDriveId?.let { did -> driveTok?.let { t -> runCatching { Drive(t).download(did) }.getOrNull() } })
                 }
-                images.pendingFile(q.id).takeIf { q.imageUploaded }?.delete()
-                val latest = dao.get(q.id) ?: continue
-                dao.upsert(latest.copy(notebookPending = false, notebookSource = src.ifEmpty { "ok" }))
+                val revised = qs.filter { it.notebookSource != null }.map { it.id }.toSet()
+                val title = "$s 错题 ${day(System.currentTimeMillis())} (${qs.size}题)" + if (revised.isNotEmpty()) " · ${revised.size}题修订" else ""
+                val pdf = java.io.ByteArrayOutputStream().also {
+                    app.cuotiben.export.PdfExporter.write(it, qs, true, images, title, onePerPage = true, revisedIds = revised, imageOf = { q -> imgs[q.id] })
+                }.toByteArray()
+                val src = try { api.addFile(nb, title, pdf, "application/pdf") } catch (e: HttpError) {
+                    // 笔记本来源满了：标满、换下一本再传一次
+                    if (e.code == 429 || e.code >= 500 || !e.body.contains("limit", ignoreCase = true)) throw e
+                    val m = meta(s); setMeta(s, nb, m.optInt("idx", 1), NB_ROTATE_AT)
+                    nb = ensureNotebook(api, s)
+                    api.addFile(nb, title, pdf, "application/pdf")
+                }
+                bumpCount(s)
+                for (q in qs) {
+                    if (q.imageUploaded) images.pendingFile(q.id).delete()
+                    val latest = dao.get(q.id) ?: continue
+                    // 上传途中又被编辑过：留在队列，下一批作为修订
+                    val editedMeanwhile = latest.text != q.text || latest.wrongAnswer != q.wrongAnswer || latest.correctAnswer != q.correctAnswer ||
+                        latest.note != q.note || latest.imageDriveId != q.imageDriveId || latest.hasImage != q.hasImage
+                    dao.upsert(latest.copy(notebookPending = editedMeanwhile, notebookSource = src.ifEmpty { "ok" }))
+                }
             }
             prefs.notebookError = ""
-            return false
+            false
         } catch (e: HttpError) {
-            if (e.code == 404) prefs.notebookMap = "{}" // 笔记本被删了：下次重建
+            if (e.code == 404) { prefs.notebookMap = "{}"; prefs.notebookMeta = "{}" } // 笔记本被删了：下次重建
             prefs.notebookError = "笔记本：" + e.friendly()
-            return e.code == 429 || e.code >= 500
+            e.code == 429 || e.code >= 500
+        } catch (e: java.io.IOException) {
+            prefs.notebookError = "笔记本：网络不可用，稍后自动重试"; true
         }
+      }
     }
 
-    /** 「问助手」：记住这道题（供分享回来时挂接），返回给剪贴板的提示词与要打开的网页。 */
-    fun askAssistant(q: Question): Pair<String, String> {
+    class Ask(val prompt: String, val url: String, val message: String, val needAuth: Boolean = false)
+
+    fun askPrompt(q: Question): String = buildString {
+        append("请根据笔记本来源中的错题 No.${q.serial}（${q.subject}），帮我：\n")
+        append("1. 指出我的错解错在哪里；2. 给出正确思路与关键步骤；3. 总结考查的知识点和易错点。\n\n")
+        append(markdown(q))
+    }
+
+    /**
+     * 「问助手」：记住这道题（供分享回来时挂接）；把这道题（及该学科排队的题）立刻传进学科笔记本——
+     * 没有笔记本就先建——然后返回该笔记本的网页地址。
+     */
+    suspend fun askAssistant(q: Question): Ask = withContext(Dispatchers.IO) {
         prefs.lastAskId = q.id
-        val prompt = buildString {
-            append("请根据笔记本中来源「No.${q.serial} · ${q.subject}」这道错题，帮我：\n")
-            append("1. 指出我的错解错在哪里；2. 给出正确思路与关键步骤；3. 总结考查的知识点和易错点。\n\n")
-            append(markdown(q))
+        val prompt = askPrompt(q)
+        if (!prefs.notebookAuthorized) return@withContext Ask(prompt, notebookHome(), "提示词已复制；先授权笔记本，授权后再点一次「问助手」", needAuth = true)
+        val cur = dao.get(q.id) ?: q
+        if (cur.notebookSource == null && !cur.notebookPending) dao.upsert(cur.copy(notebookPending = true))
+        flushNotebook(q.subject)
+        val url = notebookUrl(q.subject)
+        when {
+            url == null -> Ask(prompt, notebookHome(), "提示词已复制；笔记本没建成（${prefs.notebookError.ifEmpty { "未知原因" }}），先打开首页")
+            prefs.notebookError.isNotEmpty() -> Ask(prompt, url, "提示词已复制；这道题还没传上去：${prefs.notebookError}")
+            else -> Ask(prompt, url, "提示词已复制，粘贴到对话框即可")
         }
-        val url = notebookUrl(q.subject) ?: prefs.notebookUrlTemplate.substringBefore("{id}").substringBeforeLast("/notebook").ifEmpty { "https://notebooklm.google.com" }
-        return prompt to url
     }
 
     /** 分享进来的回答文字 → 挂到最近一次「问助手」的题目上。返回题目 id。 */
@@ -348,6 +421,24 @@ class Repo(private val ctx: Context) {
     }
 
     companion object {
+        /** 一本笔记本到这么多来源就换下一本（上限约 300） */
+        const val NB_ROTATE_AT = 280
+
+        /** 每天一次（约 21:30 后、有网时）把排队的题合并上传到笔记本。 */
+        fun scheduleNotebook(ctx: Context) {
+            val now = Calendar.getInstance()
+            val at = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 21); set(Calendar.MINUTE, 30); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                if (before(now)) add(Calendar.DAY_OF_YEAR, 1)
+            }
+            val req = PeriodicWorkRequestBuilder<NotebookWorker>(24, TimeUnit.HOURS)
+                .setInitialDelay(at.timeInMillis - now.timeInMillis, TimeUnit.MILLISECONDS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("notebook-daily", ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+
         fun day(t: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(t))
     }
 }
@@ -357,5 +448,15 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
         val repo = (applicationContext as app.cuotiben.CuotiApp).repo
         val retry = repo.syncNow()
         return if (retry && runAttemptCount < 6) Result.retry() else Result.success()
+    }
+}
+
+/** 每日笔记本批量上传。 */
+class NotebookWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
+    override suspend fun doWork(): Result {
+        val repo = (applicationContext as app.cuotiben.CuotiApp).repo
+        if (!repo.prefs.notebookEnabled || !repo.prefs.notebookAuthorized) return Result.success()
+        val retry = repo.flushNotebook(null)
+        return if (retry && runAttemptCount < 4) Result.retry() else Result.success()
     }
 }
