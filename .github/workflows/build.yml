@@ -15,13 +15,15 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v3
         with: { gradle-version: '8.14.3' }
-      - name: Unit tests
+      - name: Unit tests + launch smoke test (Robolectric)
         run: gradle :app:testDebugUnitTest --no-daemon
       - name: Build apk
         run: |
           gradle :app:assembleRelease --no-daemon
+          VER=$(grep '^appVersionName=' gradle.properties | cut -d= -f2)
+          echo "VER=$VER" >> "$GITHUB_ENV"
           mkdir out
-          cp app/build/outputs/apk/release/app-release.apk out/cuotiben-0.1.${{ github.run_number }}.apk
+          cp app/build/outputs/apk/release/app-release.apk "out/cuotiben-$VER.apk"
           ls -l out
       - name: Upload unit test report
         if: failure()
@@ -34,6 +36,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" "out/cuotiben-0.1.${{ github.run_number }}.apk" \
-            --title "错题本 0.1.${{ github.run_number }}" \
+          gh release create "build-${{ github.run_number }}" "out/cuotiben-$VER.apk" \
+            --title "错题本 $VER (build ${{ github.run_number }})" \
             --notes "$(git log -1 --pretty=%s)" --target "${{ github.sha }}"

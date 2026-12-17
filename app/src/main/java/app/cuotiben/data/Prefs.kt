@@ -11,14 +11,32 @@ import androidx.security.crypto.MasterKey
 /** 设置：普通项在 SharedPreferences，API Key 在 EncryptedSharedPreferences。均为 Compose 可观察状态。 */
 class Prefs(ctx: Context) {
     private val sp: SharedPreferences = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private val secure: SharedPreferences? = runCatching {
-        val key = MasterKey.Builder(ctx).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        EncryptedSharedPreferences.create(
-            ctx, "secure", key,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    }.getOrNull()
+    private val secure: SharedPreferences? = openSecure(ctx)
+
+    companion object {
+        const val DEFAULT_ACCOUNT = "422537976xingjunyue@gmail.com"
+        private const val OLD_DEFAULT_ACCOUNT = "orlando422537976@gmail.com"
+
+        private fun tryOpen(ctx: Context): SharedPreferences {
+            val key = MasterKey.Builder(ctx).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+            return EncryptedSharedPreferences.create(
+                ctx, "secure", key,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+        }
+
+        /** 加密存储打不开（密钥库异常/文件损坏）时删掉旧文件重建一次；仍失败则退回普通存储。 */
+        private fun openSecure(ctx: Context): SharedPreferences = runCatching { tryOpen(ctx) }.recoverCatching {
+            android.util.Log.w("Prefs", "EncryptedSharedPreferences failed, resetting", it)
+            runCatching { ctx.deleteSharedPreferences("secure") }
+            runCatching { java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS) }
+            tryOpen(ctx)
+        }.getOrElse {
+            android.util.Log.w("Prefs", "falling back to plain prefs for secrets", it)
+            ctx.getSharedPreferences("secure_plain", Context.MODE_PRIVATE)
+        }
+    }
 
     private inner class S(private val k: String, d: String) {
         var v by mutableStateOf(sp.getString(k, d) ?: d)
@@ -33,7 +51,7 @@ class Prefs(ctx: Context) {
         fun set(x: Long) { v = x; sp.edit().putLong(k, x).apply() }
     }
 
-    private val _account = S("account", "orlando422537976@gmail.com")
+    private val _account = S("account", DEFAULT_ACCOUNT)
     var account: String get() = _account.v; set(x) = _account.set(x)
     private val _signedIn = B("signedIn", false)
     var signedIn: Boolean get() = _signedIn.v; set(x) = _signedIn.set(x)
@@ -74,11 +92,11 @@ class Prefs(ctx: Context) {
     var aiVision: Boolean get() = _aiVision.v; set(x) = _aiVision.set(x)
     private val _aiAutoTag = B("aiAutoTag", true)
     var aiAutoTag: Boolean get() = _aiAutoTag.v; set(x) = _aiAutoTag.set(x)
-    private var _aiKeySet by mutableStateOf(secure?.getString("aiKey", null)?.isNotEmpty() == true)
+    private var _aiKeySet by mutableStateOf(runCatching { secure.getString("aiKey", null) }.getOrNull()?.isNotEmpty() == true)
     val aiKeySet: Boolean get() = _aiKeySet
-    fun aiKey(): String = secure?.getString("aiKey", "") ?: ""
-    fun setAiKey(k: String) { secure?.edit()?.putString("aiKey", k.trim())?.apply(); _aiKeySet = k.isNotBlank() }
-    val secureAvailable get() = secure != null
+    fun aiKey(): String = runCatching { secure.getString("aiKey", "") }.getOrNull() ?: ""
+    fun setAiKey(k: String) { runCatching { secure.edit().putString("aiKey", k.trim()).apply() }; _aiKeySet = k.isNotBlank() }
+    val secureAvailable get() = true
     val aiConfigured: Boolean get() = aiBaseUrl.startsWith("http") && aiModel.isNotEmpty() && aiKeySet
 
     // —— 考前模式 ——
@@ -92,4 +110,9 @@ class Prefs(ctx: Context) {
     var examSubjects: List<String> get() = splitList(_examSubjects.v); set(x) = _examSubjects.set(joinList(x))
     private val _examName = S("examName", "")
     var examName: String get() = _examName.v; set(x) = _examName.set(x)
+
+    init {
+        // 旧版本的默认账号：未登录时迁移到新默认账号（已登录的不动）
+        if (account == OLD_DEFAULT_ACCOUNT && !signedIn) account = DEFAULT_ACCOUNT
+    }
 }

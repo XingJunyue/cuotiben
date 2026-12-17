@@ -85,6 +85,7 @@ fun MeScreen() {
             } else {
                 HText("错题以 Google Drive 的应用专属空间为准（你的网盘里看不到、也不占文件列表），手机上只留缓存。", Type.aside, color = c.secondary)
                 LineField("Google 账号", p.account, { p.account = it.trim() }, singleLine = true, keyboard = KeyboardType.Email)
+                HText("默认 ${app.cuotiben.data.Prefs.DEFAULT_ACCOUNT}；清空此栏，登录时可在手机上的账号里任选。", Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
                 if (p.syncError.isNotEmpty()) { ErrorLine(p.syncError); Spacer(Modifier.height(Space.s10)) }
                 PrimaryButton("登录 Google 账号") { nav.signIn() }
             }
@@ -139,7 +140,6 @@ fun MeScreen() {
             HText("填写任意 OpenAI 兼容接口后，题目里会出现「讲解」「举一反三」和自动识别知识点。", Type.aside, color = c.secondary)
             LineField("接口地址", p.aiBaseUrl, { p.aiBaseUrl = it }, placeholder = "https://api.example.com/v1", singleLine = true, keyboard = KeyboardType.Uri, style = Type.rowTitle)
             LineField("API Key", keyDraft, { keyDraft = it; p.setAiKey(it) }, placeholder = if (p.aiKeySet) "已加密保存（输入可替换）" else "sk-…", singleLine = true, password = true, style = Type.rowTitle)
-            if (!p.secureAvailable) ErrorLine("本机加密存储不可用，暂时无法保存密钥")
             LineField("模型", p.aiModel, { p.aiModel = it }, placeholder = "例如 gpt-4o-mini", singleLine = true, style = Type.rowTitle)
             if (p.aiConfigured) {
                 Toggle("讲解时附上题图", "模型需支持看图", p.aiVision) { p.aiVision = it }

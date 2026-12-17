@@ -45,14 +45,62 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     companion object { const val EXTRA_OPEN = "open"; const val EXTRA_TAB = "tab" }
-    private val nav = Nav()
+    internal val nav = Nav()
     private val repo get() = (application as CuotiApp).repo
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        handleIntent(intent)
-        if (repo.prefs.signedIn) repo.requestSync()
+        runCatching { CrashGuard.install(this) }
+        runCatching { enableEdgeToEdge() }
+        runCatching { handleIntent(intent) }
+        val crash = CrashGuard.pending(this)
+        if (crash != null) showCrash(crash) else showApp()
+    }
+
+    /** 「上次崩溃了」：纯原生 View，不依赖 Compose / 主题 / 数据库，保证一定能显示。 */
+    private fun showCrash(trace: String) {
+        val dp = resources.displayMetrics.density
+        val pad = (20 * dp).toInt()
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(0xFFF0EAD8.toInt())
+            setPadding(pad, pad * 2, pad, pad)
+        }
+        root.addView(android.widget.TextView(this).apply {
+            text = "上次崩溃了"; textSize = 22f; setTextColor(0xFF222322.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        root.addView(android.widget.TextView(this).apply {
+            text = "下面是出错信息。点「复制」发给开发者，再点「继续」照常进入应用。"
+            textSize = 14f; setTextColor(0xFF696457.toInt()); setPadding(0, pad / 2, 0, pad / 2)
+        })
+        val scroll = android.widget.ScrollView(this)
+        scroll.addView(android.widget.TextView(this).apply {
+            text = trace; textSize = 11f; setTextColor(0xFF222322.toInt()); setTextIsSelectable(true)
+            typeface = android.graphics.Typeface.MONOSPACE
+        })
+        root.addView(scroll, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        val row = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL; setPadding(0, pad / 2, 0, 0) }
+        row.addView(android.widget.Button(this).apply {
+            text = "复制"
+            setOnClickListener {
+                runCatching {
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("错题本崩溃信息", trace))
+                    android.widget.Toast.makeText(this@MainActivity, "已复制", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(android.widget.Button(this).apply {
+            text = "继续"
+            setOnClickListener { CrashGuard.clear(this@MainActivity); showApp() }
+        }, android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(row)
+        root.fitsSystemWindows = true
+        setContentView(root)
+    }
+
+    private fun showApp() {
+        runCatching { if (repo.prefs.signedIn) repo.requestSync() }
         setContent {
             val dark = repo.prefs.darkFollowSystem && isSystemInDarkTheme()
             HatchTheme(dark) {
@@ -103,11 +151,12 @@ class MainActivity : ComponentActivity() {
         }
         val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
         LaunchedEffect(Unit) {
-            if (Build.VERSION.SDK_INT >= 33 && repo.prefs.reminderEnabled) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT >= 33 && repo.prefs.reminderEnabled) runCatching { notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
         nav.signIn = {
             lifecycleScope.launch {
                 runCatching { GoogleAuth.authorize(this@MainActivity, GoogleAuth.DRIVE, repo.prefs.account) }
+                    .recoverCatching { if (repo.prefs.account.isBlank()) throw it else GoogleAuth.authorize(this@MainActivity, GoogleAuth.DRIVE, null) }
                     .onSuccess { res ->
                         if (res.hasResolution()) driveLauncher.launch(IntentSenderRequest.Builder(res.pendingIntent!!.intentSender).build())
                         else {

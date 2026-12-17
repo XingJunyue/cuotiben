@@ -108,7 +108,9 @@ class Repo(private val ctx: Context) {
 
     // ——————————————— 同步 ———————————————
 
-    fun requestSync() {
+    fun requestSync() { runCatching { enqueueSync() }.onFailure { android.util.Log.w("Repo", "requestSync failed", it) } }
+
+    private fun enqueueSync() {
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)

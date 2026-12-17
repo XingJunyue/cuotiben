@@ -14,7 +14,7 @@
 ## 需要你在 Google Cloud 配置的东西
 
 1. 新建（或选一个）GCP 项目，启用 **Google Drive API**；如需笔记本，再启用 **Gemini Notebook API**（预览版，仅个人账号）。
-2. OAuth 同意屏幕：外部 / 测试模式，把 orlando422537976@gmail.com 加为测试用户；添加 scope
+2. OAuth 同意屏幕：外部 / 测试模式，把 422537976xingjunyue@gmail.com（应用默认账号）加为测试用户；如要用其他账号，也一并加入；添加 scope
    `https://www.googleapis.com/auth/drive.appdata` 与 `https://www.googleapis.com/auth/notebook`。
 3. 凭据 → 创建 OAuth 客户端 ID → **Android**：
    - 包名：`app.cuotiben`
@@ -24,3 +24,8 @@
 
 ## 构建
 CI（`.github/workflows/build.yml`）在 push 到 main 时跑单元测试、打包，并发布 `build-N` Release（附 APK）。
+
+CI 里的 `LaunchSmokeTest`（Robolectric）会真实启动 `CuotiApp` + `MainActivity`，以全新安装、未登录、空数据和少量数据两种情况依次组合四个底栏页面；启动崩了 CI 就红、不发 Release。
+
+## 崩溃安全网
+未捕获异常会写到应用私有目录 `last_crash.txt`；下次启动先显示「上次崩溃了」页面（可「复制」出错信息），点「继续」照常进入。`Application.onCreate` 的每一步都各自兜底，任何一步失败都不会让应用起不来。

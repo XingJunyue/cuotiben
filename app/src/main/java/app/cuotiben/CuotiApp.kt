@@ -19,15 +19,31 @@ import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 class CuotiApp : Application() {
-    lateinit var repo: Repo
-        private set
+    private var _repo: Repo? = null
+    /** 首次访问时若启动阶段没建成，会再试一次；仍失败就抛出（由 CrashGuard 记录）。 */
+    val repo: Repo
+        get() = _repo ?: Repo(this).also { _repo = it }
+    val repoReady get() = _repo != null
+
+    /** 启动阶段失败的步骤（不致命，已跳过；只写日志，不弹崩溃页）。 */
+    val initErrors = mutableListOf<Pair<String, Throwable>>()
+
+    private fun step(name: String, block: () -> Unit) {
+        runCatching(block).onFailure { e ->
+            initErrors += name to e
+            android.util.Log.e("CuotiApp", "init step failed: $name", e)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
-        repo = Repo(this)
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(Reminder.CHANNEL, "每日复习提醒", NotificationManager.IMPORTANCE_DEFAULT))
-        Reminder.schedule(this)
+        runCatching { CrashGuard.install(this) }
+        step("Repo") { _repo = Repo(this) }
+        step("通知渠道") {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(Reminder.CHANNEL, "每日复习提醒", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        step("每日提醒") { if (_repo != null) Reminder.scheduleOrThrow(this) }
     }
 }
 
@@ -35,6 +51,10 @@ object Reminder {
     const val CHANNEL = "due"
 
     fun schedule(ctx: Context) {
+        runCatching { scheduleOrThrow(ctx) }.onFailure { android.util.Log.w("Reminder", "schedule failed", it) }
+    }
+
+    fun scheduleOrThrow(ctx: Context) {
         val repo = (ctx.applicationContext as CuotiApp).repo
         val wm = WorkManager.getInstance(ctx)
         if (!repo.prefs.reminderEnabled) { wm.cancelUniqueWork("reminder"); return }
