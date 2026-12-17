@@ -47,6 +47,33 @@ class MainActivity : ComponentActivity() {
     companion object { const val EXTRA_OPEN = "open"; const val EXTRA_TAB = "tab"; const val EXTRA_SHARED_IMAGES = "sharedImages" }
     internal val nav = Nav()
     private val repo get() = (application as CuotiApp).repo
+    /** 助手要恢复备份时等着的文件选择（选完放字节，取消放 null）。 */
+    private var pendingBackupPick: kotlinx.coroutines.CompletableDeferred<ByteArray?>? = null
+
+    /** 助手要求的跳转 → 具体页面。 */
+    private fun onAgentNav(to: app.cuotiben.assist.AgentNav) {
+        when (to) {
+            is app.cuotiben.assist.AgentNav.Question -> {
+                // 随手问刚存成错题：助手首页别再停在那串（已经挪进题目了）
+                val t = nav.thread
+                if (to.chat && t != null && repo.freeChat(t) == null) nav.thread = null
+                nav.push(Route.Detail(to.id, chat = to.chat))
+            }
+            is app.cuotiben.assist.AgentNav.Book -> { nav.stack.clear(); nav.tab = Tabs.QUESTIONS; nav.book = to.key }
+            is app.cuotiben.assist.AgentNav.Page -> when (to.page) {
+                "me" -> { nav.stack.clear(); nav.tab = Tabs.ME }
+                "review" -> { nav.stack.clear(); nav.tab = Tabs.REVIEW }
+                "stats" -> { nav.stack.clear(); nav.tab = Tabs.STATS }
+                "notebook" -> nav.push(Route.Settings("notebook"))
+                "backup" -> nav.push(Route.Settings("data"))
+                "subjects" -> nav.push(Route.Subjects)
+                "exams" -> nav.push(Route.Exam)
+            }
+            is app.cuotiben.assist.AgentNav.Review -> nav.push(Route.Review(ReviewMode.Ids(to.ids, to.title)))
+            is app.cuotiben.assist.AgentNav.Export -> nav.push(Route.Export(to.ids))
+            is app.cuotiben.assist.AgentNav.FreeChat -> { nav.stack.clear(); nav.tab = Tabs.ASSISTANT; nav.assistDraft = null; nav.thread = to.id }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -152,6 +179,24 @@ class MainActivity : ComponentActivity() {
             }.onFailure { repo.prefs.notebookError = authError(it) }
         }
         val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val d = pendingBackupPick; pendingBackupPick = null
+            if (d != null) {
+                if (uri == null) d.complete(null)
+                else lifecycleScope.launch {
+                    d.complete(runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { contentResolver.openInputStream(uri)!!.use { it.readBytes() } } }.getOrNull())
+                }
+            }
+        }
+        LaunchedEffect(Unit) {
+            repo.backupPicks.collect { d ->
+                pendingBackupPick?.complete(null)
+                pendingBackupPick = d
+                runCatching { backupPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+                    .onFailure { pendingBackupPick = null; d.complete(null) }
+            }
+        }
+        LaunchedEffect(Unit) { repo.agentNav.collect { runCatching { onAgentNav(it) } } }
         LaunchedEffect(Unit) {
             if (Build.VERSION.SDK_INT >= 33 && repo.prefs.reminderEnabled) runCatching { notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }

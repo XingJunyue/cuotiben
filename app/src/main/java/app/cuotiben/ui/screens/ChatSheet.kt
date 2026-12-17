@@ -43,7 +43,8 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
     var input by rememberSaveable(q.id) { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
-    LaunchedEffect(msgs.size, live?.length, visible) { if (visible) scroll.animateScrollTo(scroll.maxValue) }
+    val pendingConfirm = repo.agentConfirms[q.id]
+    LaunchedEffect(msgs.size, live?.length, visible, pendingConfirm) { if (visible) scroll.animateScrollTo(scroll.maxValue) }
     // 从「问助手」进来：没聊过就直接开始讲，省一步；聊过的就停在上次的位置，接着问
     LaunchedEffect(visible, autoStart) {
         if (visible && autoStart && repo.prefs.aiConfigured && repo.chatLive[q.id] == null &&
@@ -84,7 +85,7 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
                 } else if (msgs.isNotEmpty()) {
                     HText("这道题的对话都留着 · 共 ${msgs.size} 条 · 接着问就行", Type.capsZh, color = c.faint)
                 }
-                val lastAssistant = msgs.indexOfLast { it.role == "assistant" }
+                val lastAssistant = msgs.indexOfLast { it.role == "assistant" && it.kind != Repo.CHAT_ACTION }
                 msgs.forEachIndexed { i, m ->
                     Bubble(m)
                     if (i == lastAssistant && i == msgs.lastIndex && !busy) {
@@ -98,8 +99,9 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
                 if (live != null) {
                     Spacer(Modifier.height(Space.s10))
                     if (live.isNotEmpty()) RichText(live)
-                    LoadingDots(Modifier.padding(vertical = Space.s10))
+                    if (pendingConfirm == null) LoadingDots(Modifier.padding(vertical = Space.s10))
                 }
+                AgentConfirmCard(q.id)
                 if (err != null && !busy) { Spacer(Modifier.height(Space.s10)); ErrorLine(err, retry = { repo.retryChat(q.id) }) }
                 Spacer(Modifier.height(Space.s14))
             }
@@ -141,6 +143,7 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
 @Composable
 internal fun Bubble(m: ChatMsg) {
     val c = LocalHatch.current
+    if (m.kind == Repo.CHAT_ACTION) { ActionRow(m); return }
     if (m.role == "user") {
         Box(Modifier.fillMaxWidth().padding(vertical = Space.s7), contentAlignment = Alignment.CenterEnd) {
             Box(Modifier.widthIn(max = 280.dp).clip(Radius.note).background(c.butter).padding(horizontal = Space.s12, vertical = Space.s7)) {
@@ -154,3 +157,46 @@ internal fun Bubble(m: ChatMsg) {
     }
 }
 
+
+/** 助手执行的一次操作：一行小字，能撤销的带「撤销」（如「✓ 已标为已掌握 · No. 12 · 撤销」）。 */
+@Composable
+private fun ActionRow(m: ChatMsg) {
+    val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
+    val scope = rememberCoroutineScope()
+    val canUndo = repo.actionUndos.containsKey(m.id)
+    var undoing by remember(m.id) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(vertical = Space.xs).semantics { contentDescription = "操作记录：${m.content}" }, verticalAlignment = Alignment.CenterVertically) {
+        HText("✓ " + m.content, Type.capsZh, color = c.secondary, modifier = Modifier.weight(1f, fill = false), maxLines = 3)
+        if (canUndo && !undoing) {
+            HText(" · ", Type.capsZh, color = c.faint)
+            TextLink("撤销") {
+                undoing = true
+                scope.launch {
+                    val ok = runCatching { repo.undoAction(m.id) }.getOrElse { false }
+                    nav.say(if (ok) "已撤销" else "已经不能撤销了")
+                    undoing = false
+                }
+            }
+        }
+    }
+}
+
+/** 助手要做删除 / 批量修改 / 删科目 / 恢复备份前的确认卡片：点「确定」才执行。 */
+@Composable
+internal fun AgentConfirmCard(chatId: String) {
+    val repo = LocalRepo.current; val c = LocalHatch.current
+    val p = repo.agentConfirms[chatId] ?: return
+    Column(Modifier.fillMaxWidth().padding(vertical = Space.s10)) {
+        Sticker(Modifier.fillMaxWidth(), radius = Size.rNote, pad = Space.s14) {
+            HText("要先问你一下", Type.capsZh, color = c.secondary)
+            HText(p.title, Type.rowTitle)
+            if (p.detail.isNotBlank()) HText(p.detail, Type.aside, color = c.secondary)
+            Spacer(Modifier.height(Space.s12))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PrimaryButton(p.confirmLabel, Modifier.weight(1f)) { p.answer(true) }
+                Spacer(Modifier.width(Space.s16))
+                TextLink("取消") { p.answer(false) }
+            }
+        }
+    }
+}

@@ -30,6 +30,8 @@ sealed interface ReviewMode {
     /** 一本错题本里现在要复习的题（[key] = 书架上的本子，见 [app.cuotiben.data.Shelf]）。 */
     data class Book(val key: String) : ReviewMode
     data class Single(val id: String) : ReviewMode
+    /** 助手挑好的一组题（按科目 / 知识点 / 弱点）。 */
+    data class Ids(val ids: List<String>, val title: String) : ReviewMode
 }
 
 sealed interface Route {

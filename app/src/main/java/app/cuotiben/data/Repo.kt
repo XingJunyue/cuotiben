@@ -870,6 +870,7 @@ class Repo(private val ctx: Context) {
     private fun generate(id: String, userMsg: ChatMsg?) {
         chatError.remove(id)
         chatLive[id] = ""
+        val ctx = app.cuotiben.assist.AgentContext(id, if (FreeChat.isFree(id)) null else id)
         scope.launch {
             try {
                 val free = FreeChat.isFree(id)
@@ -880,30 +881,228 @@ class Repo(private val ctx: Context) {
                 if (last == null || last.role != "user") return@launch
                 val kind = last.kind
                 val imgs = if (free) freeImages(id) else chatImages(q)
-                val sb = StringBuilder()
-                try {
-                    ai().streamChat(chatMessages(q, history, imgs, free)).collect { sb.append(it); chatLive[id] = sb.toString() }
-                } catch (e: HttpError) {
-                    // 模型不支持看图：去掉图片再试一次
-                    val visionRejected = imgs.isNotEmpty() && sb.isEmpty() && e.code in 400..499 && e.code != 401 && e.code != 403 && e.code != 429
+                // 0.4.0：助手能调用工具操作 App；接口不支持工具时退回普通聊天（按「地址|模型」记住）
+                val tools = if (toolsSupported()) app.cuotiben.assist.AppTools(this@Repo, RepoAgentHost(ctx), ctx) else null
+                val info = if (tools != null) agentInfo(q, free) else null
+                fun live(t: String) { chatLive[id] = t; if (ctx.chatId != id) chatLive[ctx.chatId] = t }
+                suspend fun run(images: List<String>) = app.cuotiben.assist.Agent(chatModel(), tools).run(
+                    chatMessages(q, history, images, free, info), allowGenericFallback = images.isEmpty(),
+                    onText = { live(it) },
+                    onInterim = { t -> ctx.persisted++; dao.insertChat(ChatMsg(questionId = ctx.chatId, role = "assistant", content = t.trim(), at = System.currentTimeMillis())); live("") },
+                    onAction = { a -> ctx.executed++; insertActionLine(ctx.chatId, a) },
+                    onToolsRejected = { markToolsUnsupported() },
+                )
+                val res = try { run(imgs) } catch (e: HttpError) {
+                    // 模型不支持看图：去掉图片再试一次（还没执行过任何操作时才重来，免得做两遍）
+                    val visionRejected = imgs.isNotEmpty() && ctx.executed == 0 && ctx.persisted == 0 && e.code in 400..499 && e.code != 401 && e.code != 403 && e.code != 429
                     if (!visionRejected) throw e
-                    ai().streamChat(chatMessages(q, history, emptyList(), free)).collect { sb.append(it); chatLive[id] = sb.toString() }
+                    live("")
+                    run(emptyList())
                 }
-                val reply = sb.toString().trim()
-                if (reply.isEmpty()) throw java.io.IOException("助手没有返回内容")
-                dao.insertChat(ChatMsg(questionId = id, role = "assistant", content = reply, at = System.currentTimeMillis(), kind = kind))
-                if (free) touchFree(id)
-                else if (kind == CHAT_SIMILAR) touch(id) { it.copy(similar = reply) } else touch(id) { it }
+                var reply = res.text.trim()
+                if (res.hitCap) reply = (reply + "\n\n（这次要做的步骤太多，先停在这里；要继续就再说一声。）").trim()
+                if (reply.isEmpty() && ctx.executed == 0 && ctx.persisted == 0) throw java.io.IOException("助手没有返回内容")
+                val target = ctx.chatId
+                if (reply.isNotEmpty()) dao.insertChat(ChatMsg(questionId = target, role = "assistant", content = reply, at = System.currentTimeMillis(), kind = if (target == id) kind else ""))
+                if (FreeChat.isFree(target)) touchFree(target)
+                else if (kind == CHAT_SIMILAR && target == id && reply.isNotEmpty()) touch(target) { it.copy(similar = reply) } else touch(target) { it }
             } catch (e: Exception) {
-                chatError[id] = when {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                chatError[ctx.chatId] = when {
                     e is HttpError && e.code == 401 -> "接口拒绝了密钥（401），检查 API Key"
                     e is HttpError && e.code == 404 -> "接口地址或模型名不对（404）"
                     e is HttpError -> e.friendly()
                     e is java.io.IOException -> "连不上助手：" + (e.message ?: "网络不可用").take(60)
                     else -> "出错了：" + (e.message ?: e.javaClass.simpleName).take(60)
                 }
-            } finally { chatLive.remove(id) }
+            } finally { chatLive.remove(id); chatLive.remove(ctx.chatId); agentConfirms.remove(id); agentConfirms.remove(ctx.chatId) }
         }
+    }
+
+    // ——————————————— 0.4.0：助手操作 App（工具调用） ———————————————
+
+    /** 助手用的模型（测试里换成假的）。 */
+    internal var chatModel: () -> ChatModel = { ai() }
+
+    private fun toolsKey() = prefs.aiBaseUrl + "|" + prefs.aiModel
+    private fun noToolsList(): List<String> = runCatching { JSONArray(prefs.aiNoToolsJson).let { a -> (0 until a.length()).map { a.optString(it) } } }.getOrDefault(emptyList())
+    /** 当前接口和模型是否还没被认定为「不支持工具调用」。 */
+    fun toolsSupported(): Boolean = toolsKey() !in noToolsList()
+    internal fun markToolsUnsupported() {
+        val k = toolsKey()
+        val l = noToolsList()
+        if (k !in l) prefs.aiNoToolsJson = JSONArray(l + k).toString()
+    }
+
+    /** 等用户点「确定/取消」的确认卡片（按对话 id）。 */
+    class PendingConfirm(val title: String, val detail: String, val confirmLabel: String, internal val result: CompletableDeferred<Boolean>) {
+        fun answer(ok: Boolean) { result.complete(ok) }
+    }
+    val agentConfirms = androidx.compose.runtime.mutableStateMapOf<String, PendingConfirm>()
+    /** 助手要求的页面跳转（MainActivity 收集后执行）。 */
+    val agentNav = kotlinx.coroutines.flow.MutableSharedFlow<app.cuotiben.assist.AgentNav>(extraBufferCapacity = 8)
+    /** 助手要恢复备份时请界面选一个文件（MainActivity 收集，选完把字节放进去；取消放 null）。 */
+    val backupPicks = kotlinx.coroutines.flow.MutableSharedFlow<CompletableDeferred<ByteArray?>>(extraBufferCapacity = 2)
+    /** 操作记录（聊天消息 id）→ 撤销。只在本次运行的内存里；过了时限或重启后就不能撤销了。 */
+    val actionUndos = androidx.compose.runtime.mutableStateMapOf<Long, suspend () -> Unit>()
+
+    private inner class RepoAgentHost(private val ctx: app.cuotiben.assist.AgentContext) : app.cuotiben.assist.AgentHost {
+        override suspend fun confirm(title: String, detail: String, confirmLabel: String): Boolean {
+            val key = ctx.chatId
+            val p = PendingConfirm(title, detail, confirmLabel, CompletableDeferred())
+            agentConfirms[key] = p
+            return try { withTimeoutOrNull(CONFIRM_TIMEOUT_MS) { p.result.await() } ?: false } finally { if (agentConfirms[key] === p) agentConfirms.remove(key) }
+        }
+        override fun navigate(to: app.cuotiben.assist.AgentNav) { agentNav.tryEmit(to) }
+        override suspend fun pickBackupFile(): ByteArray? {
+            val d = CompletableDeferred<ByteArray?>()
+            if (!backupPicks.tryEmit(d)) return null
+            return withTimeoutOrNull(CONFIRM_TIMEOUT_MS) { d.await() }
+        }
+    }
+
+    /** 在对话里记一行「已做了什么」；能撤销的登记撤销函数（[app.cuotiben.assist.ActionLine.undoTtlMs] 后过期）。 */
+    internal suspend fun insertActionLine(chatId: String, a: app.cuotiben.assist.ActionLine): Long {
+        val mid = dao.insertChat(ChatMsg(questionId = chatId, role = "assistant", content = a.text, at = System.currentTimeMillis(), kind = CHAT_ACTION))
+        val u = a.undo
+        if (u != null) {
+            actionUndos[mid] = u
+            a.undoTtlMs?.let { ttl -> scope.launch { delay(ttl); actionUndos.remove(mid) } }
+        }
+        return mid
+    }
+
+    /** 点了操作记录上的「撤销」。返回 false = 已经不能撤销。 */
+    suspend fun undoAction(msgId: Long): Boolean = withContext(Dispatchers.IO) {
+        val u = actionUndos.remove(msgId) ?: return@withContext false
+        u()
+        val m = dao.chatMsg(msgId)
+        if (m != null && !m.content.endsWith(UNDONE_SUFFIX)) {
+            dao.setChatContent(msgId, m.content + UNDONE_SUFFIX)
+            if (FreeChat.isFree(m.questionId)) touchFree(m.questionId) else touch(m.questionId) { it }
+        }
+        true
+    }
+
+    /** 给助手的额外说明：今天的日期、科目、当前是哪道题 / 随手问。 */
+    private fun agentInfo(q: Question, free: Boolean): String = buildString {
+        append(AGENT_RULES)
+        append("\n今天是 ${day(System.currentTimeMillis())}。学生的科目：${prefs.subjects.joinToString("、") { it.name }.ifEmpty { "（还没有）" }}。")
+        if (free) append("\n这是一串「随手问」，还没记进错题本。学生说「存成错题」「记下来」之类时，调用 create_question（from_conversation=true），并根据对话填好题目、正确答案、错因、知识点和科目。")
+        else append("\n当前对话所在的题是 No. ${q.serial}（${q.subject}）。学生说「这道题」时就指它，调用工具时不填编号默认就是它。")
+    }
+
+    /** 改一道题（整行读-改-写在一个事务里）；进笔记本的内容变了就排队重传。返回改之前的那一行。 */
+    internal suspend fun editQuestion(id: String, f: (Question) -> Question): Question? = withContext(Dispatchers.IO) {
+        val old = db.withTransaction {
+            val q = dao.get(id) ?: return@withTransaction null
+            val n = f(q).copy(updatedAt = maxOf(System.currentTimeMillis(), q.updatedAt + 1), dirty = true)
+            val requeue = prefs.notebookEnabled && notebookContentChanged(q, n)
+            dao.upsert(n.copy(notebookPending = requeue || q.notebookPending, notebookSource = q.notebookSource))
+            q
+        } ?: return@withContext null
+        requestSync()
+        old
+    }
+
+    /** 撤销：把题目内容、归档、复习状态改回 [old] 的样子（同步与笔记本字段保留现在的）。 */
+    internal suspend fun restoreQuestion(old: Question) {
+        editQuestion(old.id) { cur ->
+            cur.copy(subject = old.subject, subjectId = old.subjectId, text = old.text, wrongAnswer = old.wrongAnswer, correctAnswer = old.correctAnswer,
+                note = old.note, tags = old.tags, knowledge = old.knowledge, errorCause = old.errorCause, archived = old.archived,
+                correctStreak = old.correctStreak, similar = old.similar, deleted = old.deleted).withCard(old.card)
+        }
+    }
+
+    /** 助手记一次复习评分（和复习页同一套 FSRS）；返回撤销函数。 */
+    internal suspend fun reviewWithUndo(id: String, r: Rating): (suspend () -> Unit)? = withContext(Dispatchers.IO) {
+        val before = dao.get(id) ?: return@withContext null
+        val known = dao.logsFor(id).map { it.id }.toSet()
+        review(id, r)
+        val added = dao.logsFor(id).filter { it.id !in known }.map { it.id }
+        val undo: suspend () -> Unit = { added.forEach { dao.deleteLog(it) }; restoreQuestion(before) }
+        undo
+    }
+
+    /** 撤销「随手问存成错题」：对话挪回随手问，照片放回去，删掉那道新题。 */
+    internal suspend fun undoSaveFree(snapshot: FreeChat, qid: String) = withContext(Dispatchers.IO) {
+        val q = dao.get(qid)
+        var path: String? = null
+        val img = q?.imageList?.firstOrNull { it.group == QImage.Q }
+        if (img != null) {
+            val b = images.bestLocalBytes(img.key)
+            if (b != null) { val f = java.io.File(freeDir, "${snapshot.id}.jpg"); f.writeBytes(b); path = f.path }
+        }
+        dao.moveChat(qid, snapshot.id)
+        val now = System.currentTimeMillis()
+        editFree { list ->
+            val revived = snapshot.copy(deleted = false, movedTo = null, image = path, imageDriveId = null, dirty = true, updatedAt = maxOf(now, (list.firstOrNull { it.id == snapshot.id }?.updatedAt ?: 0) + 1))
+            if (list.any { it.id == snapshot.id }) list.map { if (it.id == snapshot.id) revived else it } else listOf(revived) + list
+        }
+        if (q != null) delete(qid)
+        requestSync()
+    }
+
+    /** 删科目前的快照（撤销用）。 */
+    internal class SubjectSnapshot(val subject: Subject, val index: Int, val questions: List<Question>, val examsJson: String,
+        val examSubjects: List<String>, val nbMap: Any?, val nbMeta: Any?, val lastSubjectId: String)
+
+    internal suspend fun snapshotSubject(id: String): SubjectSnapshot? = withContext(Dispatchers.IO) {
+        val s = subjectById(id) ?: return@withContext null
+        SubjectSnapshot(s, prefs.subjects.indexOfFirst { it.id == id }, dao.bySubject(id), prefs.examsJson, prefs.examSubjects,
+            JSONObject(prefs.notebookMap).opt(id), JSONObject(prefs.notebookMeta).opt(id), prefs.lastSubjectId)
+    }
+
+    /** 撤销删科目：科目放回原位，题目挪回来，考试范围和笔记本映射还原。 */
+    internal suspend fun undoDeleteSubject(sn: SubjectSnapshot) = withContext(Dispatchers.IO) {
+        editSubjects { l ->
+            if (l.any { it.id == sn.subject.id } || Subjects.findByName(l, sn.subject.name) != null) l to Unit
+            else l.toMutableList().apply { add(sn.index.coerceIn(0, size), sn.subject) } to Unit
+        }
+        for (old in sn.questions) editQuestion(old.id) { cur -> cur.copy(subjectId = old.subjectId, subject = old.subject) }
+        for (old in sn.questions) dao.setNotebookState(old.id, old.notebookPending, old.notebookSource)
+        val oldExams = Exam.decode(sn.examsJson).associateBy { it.id }
+        prefs.examsJson = Exam.encode(prefs.exams.map { e -> oldExams[e.id]?.let { e.copy(subjects = it.subjects) } ?: e })
+        prefs.examSubjects = sn.examSubjects
+        if (sn.nbMap != null) prefs.notebookMap = JSONObject(prefs.notebookMap).put(sn.subject.id, sn.nbMap).toString()
+        if (sn.nbMeta != null) prefs.notebookMeta = JSONObject(prefs.notebookMeta).put(sn.subject.id, sn.nbMeta).toString()
+        prefs.lastSubjectId = sn.lastSubjectId
+        refreshWidget()
+        requestSync()
+    }
+
+    /** 恢复备份前的快照：每道题（含已删的）+ 复习记录 + 对话，随手问元数据 + 消息。 */
+    internal class BackupSnapshot(val questions: Map<String, Triple<Question, List<ReviewLog>, List<ChatMsg>>>, val free: Map<String, Pair<FreeChat, List<ChatMsg>>>)
+
+    internal suspend fun snapshotAll(): BackupSnapshot = withContext(Dispatchers.IO) {
+        val logs = dao.allLogs().groupBy { it.questionId }
+        BackupSnapshot(dao.allIncludingDeleted().associate { q -> q.id to Triple(q, logs[q.id] ?: emptyList(), dao.chatFor(q.id)) },
+            allFreeChats.associate { c -> c.id to (c to dao.chatFor(c.id)) })
+    }
+
+    /** 撤销恢复备份：被备份改过的题改回原样，备份新加的题删掉；随手问同理。返回改回的条数。 */
+    internal suspend fun undoRestore(sn: BackupSnapshot): Int = withContext(Dispatchers.IO) {
+        var n = 0
+        val now = System.currentTimeMillis()
+        for (q in dao.allIncludingDeleted()) {
+            val old = sn.questions[q.id]
+            if (old == null) { if (!q.deleted) { delete(q.id); n++ }; continue }
+            if (q.updatedAt == old.first.updatedAt) continue
+            dao.replaceWithLogs(old.first.copy(updatedAt = maxOf(now, q.updatedAt + 1), dirty = true, driveFileId = q.driveFileId,
+                notebookPending = q.notebookPending, notebookSource = q.notebookSource), old.second.map { it.copy(id = 0) })
+            dao.replaceChat(q.id, old.third.map { it.copy(id = 0) })
+            n++
+        }
+        for (c in allFreeChats) {
+            val old = sn.free[c.id]
+            if (old == null) { if (!c.deleted) { deleteFreeChat(c.id); n++ }; continue }
+            if (c.updatedAt == old.first.updatedAt) continue
+            dao.replaceChat(c.id, old.second.map { it.copy(id = 0) })
+            editFree { list -> list.map { if (it.id == c.id) old.first.copy(updatedAt = maxOf(now, c.updatedAt + 1), dirty = true, driveFileId = c.driveFileId, image = c.image ?: old.first.image) else it } }
+            n++
+        }
+        requestSync()
+        n
     }
 
     // ——————————————— 「助手」栏：随手问 ———————————————
@@ -985,19 +1184,24 @@ class Repo(private val ctx: Context) {
      * 「存成错题」：用随手问建一道新题（照片 → 题干图，题目文字，助手最后一次回答 → 笔记，回答里的「答案：…」→ 正确答案），
      * 科目交给 AI 自动归类（没开时记进「其他」），整串对话挪进这道题。
      */
-    suspend fun saveFreeAsQuestion(id: String): Question = withContext(Dispatchers.IO) {
+    suspend fun saveFreeAsQuestion(id: String, fill: Draft? = null): Question = withContext(Dispatchers.IO) {
         val f = freeChat(id)
         val history = dao.chatFor(id)
         val firstUser = history.firstOrNull { it.role == "user" && it.kind.isEmpty() }?.content
-        val reply = history.lastOrNull { it.role == "assistant" && it.kind != CHAT_GOTIT }?.content
-            ?: history.lastOrNull { it.role == "assistant" }?.content ?: ""
+        val reply = history.lastOrNull { it.role == "assistant" && it.kind != CHAT_GOTIT && it.kind != CHAT_ACTION }?.content
+            ?: history.lastOrNull { it.role == "assistant" && it.kind != CHAT_ACTION }?.content ?: ""
         val text = f?.text?.takeIf { it.isNotBlank() } ?: firstUser ?: ""
         val img = ensureFreeImage(id)?.let { java.io.File(it) }?.takeIf { it.exists() }
         val keepLast = prefs.lastSubjectId
+        // [fill]：助手根据对话填好的题目、答案、错因、知识点、科目（空的项按原来的规则取）
         val q = save(Draft(
-            subject = "", text = text, correctAnswer = FreeChat.answerFrom(reply), note = reply,
+            subject = fill?.subject.orEmpty(), text = fill?.text?.takeIf { it.isNotBlank() } ?: text,
+            wrongAnswer = fill?.wrongAnswer.orEmpty(),
+            correctAnswer = fill?.correctAnswer?.takeIf { it.isNotBlank() } ?: FreeChat.answerFrom(reply),
+            note = fill?.note?.takeIf { it.isNotBlank() } ?: reply,
+            tags = fill?.tags.orEmpty(), knowledge = fill?.knowledge.orEmpty(), errorCause = fill?.errorCause.orEmpty(),
             addImages = if (img != null) listOf(QImage.Q to Uri.fromFile(img)) else emptyList(),
-        ), autoClassify = true)
+        ), autoClassify = fill?.subject.isNullOrBlank())
         if (keepLast.isNotEmpty()) prefs.lastSubjectId = keepLast // 自动归类不该改掉下次录题的默认科目
         dao.moveChat(id, q.id)
         touch(q.id) { it } // 对话随题目同步
@@ -1224,6 +1428,20 @@ class Repo(private val ctx: Context) {
 
         const val CHAT_EXPLAIN = "explain"; const val CHAT_SIMILAR = "similar"; const val CHAT_REPHRASE = "rephrase"; const val CHAT_GOTIT = "gotit"
         const val CHAT_HINT = "hint"; const val CHAT_MISTAKE = "mistake"
+        /** 助手执行的一次操作（聊天里显示成一行，可撤销）。 */
+        const val CHAT_ACTION = "action"
+        const val UNDONE_SUFFIX = " · 已撤销"
+        /** 确认卡片 / 选备份文件最多等这么久，过了算取消。 */
+        const val CONFIRM_TIMEOUT_MS = 10 * 60_000L
+
+        /** 助手能操作 App 时附在系统提示后面的规则。 */
+        const val AGENT_RULES = "\n\n【你还能操作错题本 App】你可以调用提供的工具：查错题、看统计和弱点、看今天要复习的、记新错题、改题、标已掌握、开始复习、出同类题考学生并记录熟练度、管理考试和科目、导出 PDF、传到笔记本、同步、恢复备份、打开页面。规则：\n" +
+            "1. 查询类工具可以主动用来回答问题；会改动数据的工具，只在学生明确要求（或明确同意你的提议）时才用。\n" +
+            "2. 提到题目用「No. 编号」；不知道编号先查，绝不编造编号或题目内容。\n" +
+            "3. 删除、一次改 3 道以上、删科目、恢复备份时 App 会弹确认卡片，你照常调用即可；返回 cancelled 就说明学生取消了，没有做。\n" +
+            "4. 做完后用一两句话说明结果。App 会在对话里显示带「撤销」的操作记录，不用重复细节。\n" +
+            "5. 出同类题考学生：先调用 start_quiz 拿到原题，自己出一道考查同一方法的新题（不给答案），等学生作答后判断对错并讲评，再调用 record_review 记录熟练度（again 不会 / hard 模糊 / good 会了 / easy 很熟）。\n" +
+            "6. 你接触不到登录、账号、API 密钥和接口设置；学生问起时请他自己到「我的」里设置。"
 
         /** 快捷芯片：显示的文字 → 实际发给助手的要求。 */
         fun chatInstruction(kind: String): String = when (kind) {
@@ -1244,7 +1462,7 @@ class Repo(private val ctx: Context) {
             "4. 用简体中文和 Markdown；数学式一律用 LaTeX：行内用 \$...\$，独立公式用 \$\$...\$\$。不要自称任何产品名。"
 
         /** 组装发给助手的消息：系统提示（含题目全文）+ 历史；图片附在第一条用户消息上。 */
-        fun chatMessages(q: Question, history: List<ChatMsg>, imagesB64: List<String>, free: Boolean = false): JSONArray {
+        fun chatMessages(q: Question, history: List<ChatMsg>, imagesB64: List<String>, free: Boolean = false, agent: String? = null): JSONArray {
             val ctx = buildString {
                 append("【题目信息】\n学科：${q.subject.ifBlank { "（未定，按题目判断）" }}\n")
                 append("题目：${q.text.ifBlank { if (free && !q.hasImage) "（见学生的第一条消息）" else "（见图片）" }}\n")
@@ -1259,10 +1477,17 @@ class Repo(private val ctx: Context) {
                     append("附图依次为：${groups.joinToString("、")}\n")
                 }
             }
-            val arr = JSONArray().put(AiClient.msg("system", CHAT_SYSTEM + "\n\n" + ctx))
+            val arr = JSONArray().put(AiClient.msg("system", CHAT_SYSTEM + "\n\n" + ctx + (agent ?: "")))
             var first = true
             for (m in history) {
-                if (m.role == "assistant") { arr.put(AiClient.msg("assistant", m.content)); continue }
+                if (m.role == "assistant") {
+                    // 操作记录（不存原始的工具 JSON）：作为一句「已执行」告诉模型；连着的助手消息并成一条
+                    val t = if (m.kind == CHAT_ACTION) "〔已执行操作：${m.content}〕" else m.content
+                    val prev = if (arr.length() > 1) arr.optJSONObject(arr.length() - 1) else null
+                    if (prev != null && prev.optString("role") == "assistant") prev.put("content", prev.optString("content") + "\n\n" + t)
+                    else arr.put(AiClient.msg("assistant", t))
+                    continue
+                }
                 val text = chatInstruction(m.kind).let { ins -> if (ins.isEmpty()) m.content else m.content + "\n（" + ins + "）" }
                 arr.put(AiClient.msg("user", if (first) AiClient.userContent(text, imagesB64) else text))
                 first = false

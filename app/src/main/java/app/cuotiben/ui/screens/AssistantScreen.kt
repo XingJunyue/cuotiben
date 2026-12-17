@@ -244,7 +244,8 @@ private fun FreeThread(id: String) {
     var confirmDelete by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val thumb = rememberFileThumb(f?.image)
-    LaunchedEffect(msgs.size, live?.length) { scroll.animateScrollTo(scroll.maxValue) }
+    val pendingConfirm = repo.agentConfirms[id]
+    LaunchedEffect(msgs.size, live?.length, pendingConfirm) { scroll.animateScrollTo(scroll.maxValue) }
     fun send(text: String, kind: String = "") { if (!busy && text.isNotBlank()) repo.sendChat(id, text, kind) }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -263,10 +264,10 @@ private fun FreeThread(id: String) {
         }
         Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = Space.margin)) {
             Spacer(Modifier.height(Space.s7))
-            val lastAssistant = msgs.indexOfLast { it.role == "assistant" }
+            val lastAssistant = msgs.indexOfLast { it.role == "assistant" && it.kind != Repo.CHAT_ACTION }
             msgs.forEachIndexed { i, m ->
                 Bubble(m)
-                if (i == lastAssistant && i == msgs.lastIndex && !busy) {
+                if (i == lastAssistant && i == msgs.lastIndex && !busy && f != null) {
                     Spacer(Modifier.height(Space.s7))
                     PrimaryButton("存成错题", loading = saving) {
                         if (saving) return@PrimaryButton
@@ -290,8 +291,9 @@ private fun FreeThread(id: String) {
             if (live != null) {
                 Spacer(Modifier.height(Space.s10))
                 if (live.isNotEmpty()) RichText(live)
-                LoadingDots(Modifier.padding(vertical = Space.s10))
+                if (pendingConfirm == null) LoadingDots(Modifier.padding(vertical = Space.s10))
             }
+            AgentConfirmCard(id)
             if (err != null && !busy) { Spacer(Modifier.height(Space.s10)); ErrorLine(err, retry = { repo.retryChat(id) }) }
             if (!repo.prefs.aiConfigured) {
                 Spacer(Modifier.height(Space.s10))

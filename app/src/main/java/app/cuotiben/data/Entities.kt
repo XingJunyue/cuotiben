@@ -141,6 +141,10 @@ interface QDao {
     suspend fun deleteLogsFor(id: String)
 
     @Insert suspend fun insertLog(l: ReviewLog)
+
+    /** 撤销一次复习评分（助手记的）。 */
+    @Query("DELETE FROM reviews WHERE id = :id")
+    suspend fun deleteLog(id: Long)
     @Insert suspend fun insertLogs(l: List<ReviewLog>)
 
     @Transaction
@@ -156,6 +160,13 @@ interface QDao {
     suspend fun chatFor(id: String): List<ChatMsg>
 
     @Insert suspend fun insertChat(m: ChatMsg): Long
+
+    @Query("SELECT * FROM chat WHERE id = :id")
+    suspend fun chatMsg(id: Long): ChatMsg?
+
+    /** 改一条消息的文字（助手操作记录撤销后标「已撤销」）。 */
+    @Query("UPDATE chat SET content = :content WHERE id = :id")
+    suspend fun setChatContent(id: Long, content: String)
     @Insert suspend fun insertChats(m: List<ChatMsg>)
 
     @Query("DELETE FROM chat WHERE questionId = :id")

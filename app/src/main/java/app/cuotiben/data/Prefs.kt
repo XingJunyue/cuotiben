@@ -103,6 +103,9 @@ class Prefs(ctx: Context) {
     private val _darkFollow = B("darkFollow", false)
     var darkFollowSystem: Boolean get() = _darkFollow.v; set(x) = _darkFollow.set(x)
 
+    /** 不支持工具调用（function calling）的「接口地址|模型」：助手对它们只聊天，不操作 App。 */
+    private val _aiNoTools = S("aiNoTools", "[]")
+    var aiNoToolsJson: String get() = _aiNoTools.v; set(x) = _aiNoTools.set(x)
     private val _aiBase = S("aiBase", "")
     var aiBaseUrl: String get() = _aiBase.v; set(x) = _aiBase.set(x.trim().trimEnd('/'))
     private val _aiModel = S("aiModel", "")
