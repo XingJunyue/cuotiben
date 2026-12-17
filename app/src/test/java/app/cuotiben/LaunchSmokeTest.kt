@@ -97,18 +97,21 @@ class LaunchSmokeTest {
         // —— 0.2.0 新屏幕：考试列表、题目详情（多图分组 + 错因）、助手对话、分享图片 → 裁剪 → 保存、搜索、筛选 ——
         fun has(t: String) = compose.onAllNodesWithText(t, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         fun hasDesc(t: String) = compose.onAllNodesWithContentDescription(t, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        // Room 的查询在后台线程，waitForIdle 不会等它：内容类断言一律 waitUntil
+        fun waitText(t: String, msg: String) { runCatching { compose.waitUntil(5000) { has(t) } }; assertTrue(msg, has(t)) }
+        fun waitDesc(t: String, msg: String) { runCatching { compose.waitUntil(5000) { hasDesc(t) } }; assertTrue(msg, hasDesc(t)) }
         fun push(r: Route) { compose.activityRule.scenario.onActivity { it.nav.push(r) }; compose.waitForIdle(); compose.onRoot().assertExists(); println("SMOKE route $r composed OK") }
         fun pop() { compose.activityRule.scenario.onActivity { it.nav.pop() }; compose.waitForIdle() }
         val now = System.currentTimeMillis()
         compose.runOnIdle { app.repo.saveExam(Exam("e1", "高数期末", Analysis.startOfDay(now) + 5 * Fsrs.DAY, listOf("高等数学"), now)) }
         compose.waitForIdle()
         cycleTabs("exam")
-        assertTrue("首页应显示最近一场考试", has("高数期末"))
-        push(Route.Exam); assertTrue(has("添加考试")); assertTrue(has("高数期末")); pop()
+        waitText("高数期末", "首页应显示最近一场考试")
+        push(Route.Exam); waitText("添加考试", "考试页主按钮"); waitText("高数期末", "考试列表"); pop()
 
         val qid = runBlocking { app.repo.dao.all().first { it.subject == "高等数学" }.id }
-        push(Route.Detail(qid)); assertTrue("错因芯片", has("计算失误")); assertTrue(hasDesc("对话讲题")); pop()
-        push(Route.Detail(qid, chat = true)); assertTrue("对话 sheet 应出来", has("开始讲解")); pop()
+        push(Route.Detail(qid)); waitText("计算失误", "错因芯片"); waitDesc("对话讲题", "对话入口"); pop()
+        push(Route.Detail(qid, chat = true)); waitText("开始讲解", "对话 sheet 应出来"); pop()
 
         // 分享进来一张截图：直接进裁剪
         val shot = java.io.File(app.cacheDir, "smoke-shot.jpg").also { f ->
@@ -126,15 +129,17 @@ class LaunchSmokeTest {
         compose.waitForIdle()
         val withImg = runBlocking { app.repo.dao.all().first { it.imageList.isNotEmpty() } }
         assertEquals(QImage.Q, withImg.imageList.single().group)
-        push(Route.Detail(withImg.id)); assertTrue("题干图分组", has("题干图")); pop()
+        push(Route.Detail(withImg.id)); waitText("题干图", "题干图分组"); pop()
 
         // 搜索 + 筛选 sheet
         compose.activityRule.scenario.onActivity { it.nav.stack.clear(); it.nav.tab = 0 }
         compose.waitForIdle()
+        waitDesc("搜索", "搜索图标")
         compose.onNodeWithContentDescription("搜索").performClick(); compose.waitForIdle()
-        assertTrue("搜索框", has("搜题目、答案、笔记、标签"))
+        waitText("搜题目、答案、笔记、标签", "搜索框")
+        waitDesc("筛选", "筛选图标")
         compose.onNodeWithContentDescription("筛选").performClick(); compose.waitForIdle()
-        assertTrue("筛选 sheet", has("掌握状态"))
+        waitText("掌握状态", "筛选 sheet")
         compose.onAllNodesWithContentDescription("关闭").onFirst().performClick(); compose.waitForIdle()
         assertFalse("筛选 sheet 应关上", has("掌握状态"))
         compose.onNodeWithContentDescription("关闭搜索").performClick(); compose.waitForIdle()
