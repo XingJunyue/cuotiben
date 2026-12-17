@@ -8,12 +8,22 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
+/** Repo 用到的几个调用（测试里可以换成假的）。 */
+interface NbApi {
+    suspend fun listOwned(): Map<String, String>
+    suspend fun findByName(displayName: String): String?
+    suspend fun sourceCount(notebook: String): Int?
+    suspend fun create(displayName: String): String
+    suspend fun addFile(notebook: String, title: String, bytes: ByteArray, mime: String): String
+}
+
 /**
  * 笔记本官方 REST（https://notebook.googleapis.com/v1）。
  * 只用到 notebooks.create/list/get 与 sources.list/upload；没有对话/查询接口，问答交给网页。
  * CreateSource 配额 20 次/分钟：调用之间至少间隔 3.2 秒，429 RESOURCE_EXHAUSTED 指数退避。
  */
-class NotebookApi(private val token: String, private val project: String) {
+class NotebookApi(private val token: String, private val project: String) : NbApi {
+
     private val base = "https://notebook.googleapis.com/v1"
     private val uploadBase = "https://notebook.googleapis.com/upload/v1"
     private val json = "application/json; charset=UTF-8".toMediaType()
@@ -48,7 +58,7 @@ class NotebookApi(private val token: String, private val project: String) {
     }
 
     /** 自己名下的全部笔记本：displayName → name（notebooks/UUID）。 */
-    suspend fun listOwned(): Map<String, String> {
+    override suspend fun listOwned(): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         var page: String? = null
         do {
@@ -66,10 +76,10 @@ class NotebookApi(private val token: String, private val project: String) {
         return out
     }
 
-    suspend fun findByName(displayName: String): String? = listOwned()[displayName]
+    override suspend fun findByName(displayName: String): String? = listOwned()[displayName]
 
     /** 笔记本里现有来源数；接口拿不到时返回 null。 */
-    suspend fun sourceCount(notebook: String): Int? = runCatching {
+    override suspend fun sourceCount(notebook: String): Int? = runCatching {
         val o = withBackoff { exec(Request.Builder().url("$base/$notebook").get()) }
         o.optJSONArray("sources")?.length()?.let { return@runCatching it }
         var n = 0; var page: String? = null
@@ -83,7 +93,7 @@ class NotebookApi(private val token: String, private val project: String) {
         n
     }.getOrNull()
 
-    suspend fun create(displayName: String): String =
+    override suspend fun create(displayName: String): String =
         withBackoff { exec(Request.Builder().url("$base/notebooks").post(JSONObject().put("display_name", displayName).toString().toRequestBody(json))) }
             .getString("name")
 
@@ -96,7 +106,7 @@ class NotebookApi(private val token: String, private val project: String) {
     }
 
     /** 文件来源（PDF / 图片，multipart 上传，带显示名）。返回 source name。 */
-    suspend fun addFile(notebook: String, title: String, bytes: ByteArray, mime: String): String {
+    override suspend fun addFile(notebook: String, title: String, bytes: ByteArray, mime: String): String {
         pace()
         val meta = JSONObject().put("source", JSONObject().put("display_name", title))
         val body = MultipartBody.Builder().setType("multipart/related".toMediaType())

@@ -121,6 +121,10 @@ interface QDao {
     @Query("SELECT * FROM questions WHERE deleted = 0 AND subjectId = :sid")
     suspend fun bySubject(sid: String): List<Question>
 
+    /** 只改笔记本两个字段（不碰别的列，免得盖掉同时进行的同步写入）。 */
+    @Query("UPDATE questions SET notebookPending = :pending, notebookSource = :source WHERE id = :id")
+    suspend fun setNotebookState(id: String, pending: Boolean, source: String?)
+
     @Upsert suspend fun upsert(q: Question)
     @Upsert suspend fun upsertAll(q: List<Question>)
 

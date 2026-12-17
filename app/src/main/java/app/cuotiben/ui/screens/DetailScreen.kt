@@ -149,12 +149,13 @@ private fun DetailBody(q: Question, openChat: Boolean) {
                     if (asking) return@RoundKey
                     nav.copy(repo.askPrompt(q))
                     asking = true
-                    nav.say("提示词已复制，正在把这道题放进笔记本…")
+                    nav.say(if (q.notebookSource != null && !q.notebookPending) "提示词已复制，正在打开笔记本…" else "提示词已复制，正在把这道题放进笔记本…")
                     scope.launch {
                         val r = runCatching { repo.askAssistant(q) }.getOrNull()
                         asking = false
                         if (r == null) { nav.say("笔记本暂时连不上，提示词已复制"); return@launch }
                         nav.say(r.message)
+                        if (r.busy) return@launch
                         if (r.needAuth) nav.authorizeNotebook() else nav.openUrl(r.url)
                     }
                 }

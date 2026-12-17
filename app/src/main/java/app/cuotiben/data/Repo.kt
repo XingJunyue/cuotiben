@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.work.*
 import app.cuotiben.fsrs.Fsrs
 import app.cuotiben.fsrs.Rating
@@ -249,16 +250,29 @@ class Repo(private val ctx: Context) {
             images = QImage.encode(allImgs), hasImage = allImgs.isNotEmpty(),
             imageDriveId = cover?.driveId, imageUploaded = allImgs.all { it.uploaded },
             updatedAt = now, dirty = true,
-            notebookPending = prefs.notebookEnabled || base.notebookPending,
         )
+        // 只有进笔记本 PDF 的内容变了才重新排队（没改内容的保存不算一次修订）；从没进过笔记本的题照旧排队
+        val requeue = prefs.notebookEnabled && (old == null || old.notebookSource == null || notebookContentChanged(old, q))
         // 删掉的图片：Drive 上的旧图一并删掉（后台）
         val gone = removed.mapNotNull { it.driveId }
         if (gone.isNotEmpty()) scope.launch { runCatching { driveToken()?.let { t -> gone.forEach { Drive(t).delete(it) } } } }
-        dao.upsert(q)
+        writeKeepingNotebook(q, requeue)
         requestSync()
         if (autoClassify && prefs.aiConfigured && prefs.aiAutoSubject) scope.launch { runCatching { classifyAfterSave(q.id) } }
         else if (prefs.aiConfigured && prefs.aiAutoTag && q.knowledge.isBlank()) scope.launch { runCatching { autoTag(q.id) } }
-        q
+        dao.get(q.id) ?: q
+    }
+
+    /**
+     * 整行写回，但笔记本两个字段取库里最新的值（上传笔记本的协程可能刚改过它们）；[requeue] 时排队。
+     * 读和写在同一个事务里，笔记本那边的定点更新插不进来。
+     */
+    private suspend fun writeKeepingNotebook(q: Question, requeue: Boolean = false) = db.withTransaction {
+        val fresh = dao.get(q.id)
+        dao.upsert(q.copy(
+            notebookPending = requeue || (fresh?.notebookPending ?: q.notebookPending),
+            notebookSource = if (fresh != null) fresh.notebookSource else q.notebookSource,
+        ))
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
@@ -268,8 +282,11 @@ class Repo(private val ctx: Context) {
     }
 
     private suspend fun touch(id: String, f: (Question) -> Question) {
-        val q = dao.get(id) ?: return
-        dao.upsert(f(q).copy(updatedAt = System.currentTimeMillis(), dirty = true))
+        val q = db.withTransaction {
+            val q = dao.get(id) ?: return@withTransaction null
+            dao.upsert(f(q).copy(updatedAt = System.currentTimeMillis(), dirty = true, notebookPending = q.notebookPending, notebookSource = q.notebookSource))
+            q
+        } ?: return
         requestSync()
     }
 
@@ -281,7 +298,7 @@ class Repo(private val ctx: Context) {
         val streak = if (r == Rating.Good || r == Rating.Easy) q.correctStreak + 1 else 0
         val th = prefs.archiveAfter
         val archive = !q.archived && th > 0 && streak >= th
-        dao.upsert(q.withCard(s.card).copy(updatedAt = now, dirty = true, correctStreak = streak, archived = q.archived || archive))
+        writeKeepingNotebook(q.withCard(s.card).copy(updatedAt = now, dirty = true, correctStreak = streak, archived = q.archived || archive))
         if (archive) notices.tryEmit("No. ${q.serial} 连续答对 $streak 次，已归档")
         requestSync()
     }
@@ -387,7 +404,13 @@ class Repo(private val ctx: Context) {
             if (l == null || f.updatedAt > l.updatedAt) {
                 val dec = Codec.decode(JSONObject(String(drive.download(f.id))), l)
                 val q = dec.q
-                dao.replaceWithLogs(q.copy(driveFileId = f.id, dirty = false), dec.logs)
+                db.withTransaction {
+                    // 笔记本状态只在本机有意义：取库里最新的（下载途中笔记本上传可能刚改过）
+                    val fresh = dao.get(id)
+                    dao.replaceWithLogs(q.copy(driveFileId = f.id, dirty = false,
+                        notebookPending = fresh?.notebookPending ?: q.notebookPending,
+                        notebookSource = fresh?.notebookSource ?: q.notebookSource), dec.logs)
+                }
                 dec.chat?.let { dao.replaceChat(id, it) }
                 adoptSubject(q)
                 val oldImgs = l?.imageList ?: emptyList()
@@ -422,10 +445,12 @@ class Repo(private val ctx: Context) {
                 cur = withImages(cur, imgs)
             }
             val fid = drive.put(cur.driveFileId ?: rf?.id, "q_${q.id}.json", "application/json", Codec.toJson(cur, dao.logsFor(q.id), dao.chatFor(q.id)).toString().toByteArray(), cur.updatedAt)
-            val now = dao.get(q.id) ?: continue
-            // 上传途中题目可能又被编辑：把这次传上去的 driveId 合进最新的图片列表
-            val merged = if (uploadedNow.isEmpty()) now else withImages(now, now.imageList.map { i -> uploadedNow[i.key]?.let { i.copy(driveId = it, uploaded = true) } ?: i })
-            dao.upsert(merged.copy(dirty = now.updatedAt != q.updatedAt, driveFileId = fid))
+            db.withTransaction {
+                // 上传途中题目可能又被编辑（或笔记本刚上传完）：在最新的一行上只改图片的上传状态和 driveFileId
+                val now = dao.get(q.id) ?: return@withTransaction
+                val merged = if (uploadedNow.isEmpty()) now else withImages(now, now.imageList.map { i -> uploadedNow[i.key]?.let { i.copy(driveId = it, uploaded = true) } ?: i })
+                dao.upsert(merged.copy(dirty = now.updatedAt != q.updatedAt, driveFileId = fid))
+            }
         }
     }
 
@@ -439,6 +464,18 @@ class Repo(private val ctx: Context) {
 
     private val nbLock = Mutex()
 
+    /** 笔记本接口（测试里换成假的）；拿不到授权时返回 null。 */
+    internal var notebookApi: suspend () -> NbApi? = {
+        GoogleAuth.token(ctx, GoogleAuth.NOTEBOOK, prefs.account)?.let { NotebookApi(it, prefs.gcpProject) }
+    }
+
+    /** 一批题合成笔记本 PDF（Robolectric 没有 PdfDocument，测试里换掉）。 */
+    internal var notebookPdf: (List<Question>, String, Set<String>, Map<String, List<Pair<String, ByteArray>>>) -> ByteArray = { qs, title, revised, imgs ->
+        java.io.ByteArrayOutputStream().also {
+            app.cuotiben.export.PdfExporter.write(it, qs, true, images, title, onePerPage = true, revisedIds = revised, imagesOf = { q -> imgs[q.id] ?: emptyList() })
+        }.toByteArray()
+    }
+
     /** 第 n 本：「错题本 · 高等数学」「错题本 · 高等数学 (2)」…（[sid] 为科目 id，用当前名字命名） */
     private fun nbDisplay(sid: String, n: Int = 1) = "错题本 · ${subjectById(sid)?.name ?: sid}" + if (n > 1) " ($n)" else ""
 
@@ -449,7 +486,7 @@ class Repo(private val ctx: Context) {
     }
 
     /** 当前科目（按 id）该用的笔记本：没有就找/建；满 [NB_ROTATE_AT] 个来源就新建下一本。 */
-    private suspend fun ensureNotebook(api: NotebookApi, subject: String): String {
+    private suspend fun ensureNotebook(api: NbApi, subject: String): String {
         var name = JSONObject(prefs.notebookMap).optString(subject).takeIf { it.isNotEmpty() }
         if (name == null || !meta(subject).has("idx")) {
             val owned = api.listOwned()
@@ -508,9 +545,8 @@ class Repo(private val ctx: Context) {
         val pending = dao.notebookPending().map { if (it.subjectId.isEmpty()) it.copy(subjectId = ensureSubject(it.subject).id) else it }
             .filter { subject == null || it.subjectId == subject }
         if (pending.isEmpty() && subject == null) { prefs.notebookError = ""; return@withLock false }
-        val tok = GoogleAuth.token(ctx, GoogleAuth.NOTEBOOK, prefs.account)
-        if (tok == null) { prefs.notebookError = "笔记本需要重新授权（在「我的」里点一下授权）"; return@withLock false }
-        val api = NotebookApi(tok, prefs.gcpProject)
+        val api = notebookApi()
+        if (api == null) { prefs.notebookError = "笔记本需要重新授权（在「我的」里点一下授权）"; return@withLock false }
         try {
             val subjects = (listOfNotNull(subject) + pending.map { it.subjectId }).distinct()
             val driveTok = if (pending.any { q -> q.imageList.any { images.bestLocalBytes(it.key) == null } }) runCatching { driveToken() }.getOrNull() else null
@@ -521,9 +557,7 @@ class Repo(private val ctx: Context) {
                 val imgs = qs.filter { it.imageList.isNotEmpty() }.associate { q -> q.id to imageBytes(q, driveTok) }
                 val revised = qs.filter { it.notebookSource != null }.map { it.id }.toSet()
                 val title = "${subjectById(s)?.name ?: qs.first().subject} 错题 ${day(System.currentTimeMillis())} (${qs.size}题)" + if (revised.isNotEmpty()) " · ${revised.size}题修订" else ""
-                val pdf = java.io.ByteArrayOutputStream().also {
-                    app.cuotiben.export.PdfExporter.write(it, qs, true, images, title, onePerPage = true, revisedIds = revised, imagesOf = { q -> imgs[q.id] ?: emptyList() })
-                }.toByteArray()
+                val pdf = notebookPdf(qs, title, revised, imgs)
                 val src = try { api.addFile(nb, title, pdf, "application/pdf") } catch (e: HttpError) {
                     // 笔记本来源满了：标满、换下一本再传一次
                     if (e.code == 429 || e.code >= 500 || !e.body.contains("limit", ignoreCase = true)) throw e
@@ -535,10 +569,9 @@ class Repo(private val ctx: Context) {
                 for (q in qs) {
                     q.imageList.filter { it.uploaded }.forEach { images.pendingFile(it.key).delete() }
                     val latest = dao.get(q.id) ?: continue
-                    // 上传途中又被编辑过：留在队列，下一批作为修订
-                    val editedMeanwhile = latest.text != q.text || latest.wrongAnswer != q.wrongAnswer || latest.correctAnswer != q.correctAnswer ||
-                        latest.note != q.note || latest.images != q.images || latest.hasImage != q.hasImage
-                    dao.upsert(latest.copy(notebookPending = editedMeanwhile || latest.subjectId != q.subjectId, notebookSource = src.ifEmpty { "ok" }))
+                    // 上传途中内容又被改过：留在队列，下一批作为修订。只比内容——Drive 同步改图片的上传状态（driveId/uploaded）不算修改
+                    val editedMeanwhile = notebookContentChanged(q, latest)
+                    dao.setNotebookState(q.id, editedMeanwhile, src.ifEmpty { "ok" })
                 }
             }
             prefs.notebookError = ""
@@ -553,7 +586,10 @@ class Repo(private val ctx: Context) {
       }
     }
 
-    class Ask(val prompt: String, val url: String, val message: String, val needAuth: Boolean = false)
+    /** 正在进行的「问助手」（题目 id）：连点或两处同时点时只传一次。 */
+    private val askingIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    class Ask(val prompt: String, val url: String, val message: String, val needAuth: Boolean = false, val busy: Boolean = false)
 
     fun askPrompt(q: Question): String = buildString {
         append("请根据笔记本来源中的错题 No.${q.serial}（${q.subject}），帮我：\n")
@@ -566,15 +602,26 @@ class Repo(private val ctx: Context) {
      * 没有笔记本就先建——然后返回该笔记本的网页地址。
      */
     suspend fun askAssistant(q: Question): Ask = withContext(Dispatchers.IO) {
+        if (!askingIds.add(q.id)) return@withContext Ask(askPrompt(q), "", "正在上传这道题，稍等…", busy = true)
+        try { askOnce(q) } finally { askingIds.remove(q.id) }
+    }
+
+    private suspend fun askOnce(q: Question): Ask {
         prefs.lastAskId = q.id
         val prompt = askPrompt(q)
-        if (!prefs.notebookAuthorized) return@withContext Ask(prompt, notebookHome(), "提示词已复制；先授权笔记本，授权后再点一次「问助手」", needAuth = true)
+        if (!prefs.notebookAuthorized) return Ask(prompt, notebookHome(), "提示词已复制；先授权笔记本，授权后再点一次「问助手」", needAuth = true)
         val cur = dao.get(q.id) ?: q
-        if (cur.notebookSource == null && !cur.notebookPending) dao.upsert(cur.copy(notebookPending = true))
-        val sid = q.subjectId.ifEmpty { ensureSubject(q.subject).id }
+        val sid = cur.subjectId.ifEmpty { ensureSubject(cur.subject).id }
+        // 已经在笔记本里、也没改过：什么都不传，直接打开笔记本
+        if (cur.notebookSource != null && !cur.notebookPending) {
+            val known = notebookUrl(sid)
+            if (known != null) return Ask(prompt, known, "这道题已在笔记本里，提示词已复制")
+        }
+        // 只在本机笔记本映射丢了（笔记本被删）时才把已上传的题重新排队
+        if (!cur.notebookPending) dao.setNotebookState(cur.id, true, cur.notebookSource)
         flushNotebook(sid)
         val url = notebookUrl(sid)
-        when {
+        return when {
             url == null -> Ask(prompt, notebookHome(), "提示词已复制；笔记本没建成（${prefs.notebookError.ifEmpty { "未知原因" }}），先打开首页")
             prefs.notebookError.isNotEmpty() -> Ask(prompt, url, "提示词已复制；这道题还没传上去：${prefs.notebookError}")
             else -> Ask(prompt, url, "提示词已复制，粘贴到对话框即可")
@@ -928,6 +975,12 @@ class Repo(private val ctx: Context) {
                 .build()
             WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("notebook-daily", ExistingPeriodicWorkPolicy.KEEP, req)
         }
+
+        /** 进笔记本 PDF 的内容（题目、答案、笔记、科目、图片及分组）是否不同；图片的上传状态不算。 */
+        fun notebookContentChanged(a: Question, b: Question): Boolean =
+            a.text != b.text || a.wrongAnswer != b.wrongAnswer || a.correctAnswer != b.correctAnswer || a.note != b.note ||
+                a.subjectId != b.subjectId || a.subject != b.subject ||
+                a.imageList.map { it.key to it.group }.toSet() != b.imageList.map { it.key to it.group }.toSet()
 
         fun day(t: Long): String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(t))
     }
