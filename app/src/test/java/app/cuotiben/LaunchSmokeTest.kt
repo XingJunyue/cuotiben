@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cuotiben.data.Draft
 import app.cuotiben.data.Prefs
+import app.cuotiben.ui.Route
 import app.cuotiben.fsrs.Rating
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -74,7 +75,7 @@ class LaunchSmokeTest {
         cycleTabs("data")
         // 科目管理页 + 编辑页（科目页签）也组合一遍
         compose.runOnIdle { app.repo.prefs.aiBaseUrl = "https://ai.invalid/v1"; app.repo.prefs.aiModel = "m"; app.repo.prefs.setAiKey("k") }
-        for (r in listOf(app.cuotiben.ui.Route.Subjects, app.cuotiben.ui.Route.Edit(null))) {
+        for (r in listOf(Route.Subjects, Route.Edit(null))) {
             compose.activityRule.scenario.onActivity { it.nav.push(r) }
             compose.waitForIdle()
             compose.onRoot().assertExists()

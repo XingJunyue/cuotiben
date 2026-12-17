@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.room.Room
 import app.cuotiben.data.Db
 import app.cuotiben.data.Draft
+import app.cuotiben.data.Question
 import app.cuotiben.data.Repo
 import app.cuotiben.data.Subjects
 import app.cuotiben.ui.components.Art
@@ -130,7 +131,7 @@ class SubjectTest {
         // 模拟 0.1.3 的数据：题目只有学科名，笔记本按学科名映射，科目列表未初始化
         val now = System.currentTimeMillis()
         listOf("物理" to 1, "数学" to 2, "自定义课" to 3, "数学" to 4).forEach { (s, n) ->
-            app.repo.dao.upsert(app.cuotiben.data.Question(id = "old$n", serial = n, subject = s, text = "t$n", createdAt = now, updatedAt = now, due = now, dirty = false))
+            app.repo.dao.upsert(Question(id = "old$n", serial = n, subject = s, text = "t$n", createdAt = now, updatedAt = now, due = now, dirty = false))
         }
         app.repo.prefs.subjectsJson = ""
         app.repo.prefs.subjectsSetupDone = false
