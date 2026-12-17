@@ -15,6 +15,11 @@ android {
         versionCode = maxOf(run, 3)
         versionName = providers.gradleProperty("appVersionName").getOrElse("0.2.0")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        // 预览包（-Ppreview=true，ux-redesign 分支的 CI 用）：另一个包名，和正式版并存；名字「错题本 预览」
+        val preview = providers.gradleProperty("preview").orNull == "true"
+        if (preview) applicationIdSuffix = ".preview"
+        manifestPlaceholders["appLabel"] = if (preview) "错题本 预览" else "@string/app_name"
+        buildConfigField("boolean", "PREVIEW", preview.toString())
     }
     // v1：固定的调试签名（仓库内 signing/debug.keystore，非机密），保证每次 CI 包签名一致、
     // 可覆盖安装，并且 Google OAuth 客户端的 SHA-1 不会变。
