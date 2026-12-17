@@ -1,0 +1,8 @@
+<resources>
+    <!-- 仅供系统窗口/启动图标使用，数值与 ui/theme/Tokens.kt 保持一致 -->
+    <color name="paper">#F0EAD8</color>
+    <color name="ink">#222322</color>
+    <color name="butter">#F8E098</color>
+    <color name="plate_sage">#97A59A</color>
+    <color name="sheet">#F7F5EC</color>
+</resources>
