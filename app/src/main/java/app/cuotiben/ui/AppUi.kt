@@ -31,8 +31,10 @@ sealed interface ReviewMode {
 }
 
 sealed interface Route {
-    data class Edit(val id: String?) : Route
-    data class Detail(val id: String) : Route
+    /** [shared] = 分享进来的图片文件路径，打开就进裁剪。 */
+    data class Edit(val id: String?, val shared: List<String> = emptyList()) : Route
+    /** [chat] = 打开时直接拉起助手对话。 */
+    data class Detail(val id: String, val chat: Boolean = false) : Route
     data class Review(val mode: ReviewMode) : Route
     data class Export(val ids: List<String>?) : Route
     data object Exam : Route

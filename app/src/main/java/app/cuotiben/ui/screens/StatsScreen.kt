@@ -25,7 +25,7 @@ import java.util.Calendar
 @Composable
 fun StatsScreen() {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
-    val qs by repo.questions.collectAsState(initial = null)
+    val qs by repo.activeQuestions.collectAsState(initial = null)
     val logs by repo.logs.collectAsState(initial = emptyList())
     var monthBack by rememberSaveable { mutableIntStateOf(0) }
     var dim by rememberSaveable { mutableIntStateOf(0) }
@@ -63,6 +63,7 @@ fun StatsScreen() {
                         Spacer(Modifier.height(Space.s14))
                         NoteCard("还画不出来", when (Dim.values()[dim]) {
                             Dim.Subject -> "记几道错题、复习几次之后，这里会画出最薄弱的学科。"
+                            Dim.Cause -> "在录题或题目详情里点一下错因（概念不清、计算失误…），这里就能看出你最常栽在哪。"
                             Dim.Tag -> "给错题加上标签（比如「粗心」「计算」），这里就能按标签找弱点。"
                             Dim.Knowledge -> "给错题标上知识点" + (if (repo.prefs.aiConfigured) "，或在题目里点「自动识别知识点」" else "") + "，这里就能看到最弱的知识点。"
                         }, pencil = false)

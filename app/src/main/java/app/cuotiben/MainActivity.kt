@@ -44,7 +44,7 @@ import com.google.android.gms.common.api.ApiException
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    companion object { const val EXTRA_OPEN = "open"; const val EXTRA_TAB = "tab" }
+    companion object { const val EXTRA_OPEN = "open"; const val EXTRA_TAB = "tab"; const val EXTRA_SHARED_IMAGES = "sharedImages" }
     internal val nav = Nav()
     private val repo get() = (application as CuotiApp).repo
 
@@ -122,6 +122,8 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(i: Intent?) {
         i?.getStringExtra(EXTRA_OPEN)?.let { nav.stack.clear(); nav.push(Route.Detail(it)) }
         if (i?.hasExtra(EXTRA_TAB) == true) { nav.stack.clear(); nav.tab = i.getIntExtra(EXTRA_TAB, 0) }
+        // 分享进来的图片：进录题流程（裁剪 + 识字）
+        i?.getStringArrayListExtra(EXTRA_SHARED_IMAGES)?.takeIf { it.isNotEmpty() }?.let { nav.stack.clear(); nav.tab = 0; nav.push(Route.Edit(null, it.toList())) }
     }
 
     private fun authError(e: Throwable): String = when ((e as? ApiException)?.statusCode) {
@@ -225,8 +227,8 @@ class MainActivity : ComponentActivity() {
             ) { r ->
                 if (r != null) Box(Modifier.fillMaxSize().background(c.paper)) {
                     when (r) {
-                        is Route.Edit -> EditScreen(r.id)
-                        is Route.Detail -> DetailScreen(r.id)
+                        is Route.Edit -> EditScreen(r.id, r.shared)
+                        is Route.Detail -> DetailScreen(r.id, r.chat)
                         is Route.Review -> ReviewSession(r.mode)
                         is Route.Export -> ExportScreen(r.ids)
                         Route.Exam -> ExamScreen()

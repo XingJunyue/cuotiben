@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<link rel="stylesheet" href="katex.min.css">
+<style>
+:root { --ink:#222322; --sec:#696457; --hair:#D9D2BD; --fs:15px; --lh:23px; }
+html,body { margin:0; padding:0; background:transparent; }
+body { color:var(--ink); font-family:serif; font-size:var(--fs); line-height:var(--lh); word-wrap:break-word; overflow-wrap:anywhere; }
+#c > :first-child { margin-top:0; } #c > :last-child { margin-bottom:0; }
+p { margin:0 0 .6em 0; }
+h1,h2,h3,h4 { font-size:1.05em; margin:.8em 0 .3em 0; }
+ul,ol { margin:.2em 0 .6em 0; padding-left:1.3em; }
+li { margin:.15em 0; }
+code { font-family:monospace; font-size:.9em; background:rgba(0,0,0,.05); padding:0 .2em; border-radius:3px; }
+pre { overflow-x:auto; background:rgba(0,0,0,.04); padding:.5em; border-radius:6px; }
+pre code { background:none; padding:0; }
+blockquote { margin:.4em 0; padding-left:.7em; border-left:2px solid var(--hair); color:var(--sec); }
+table { border-collapse:collapse; margin:.4em 0; display:block; overflow-x:auto; }
+td,th { border:1px solid var(--hair); padding:.2em .45em; }
+.katex-display { margin:.5em 0; overflow-x:auto; overflow-y:hidden; padding:.1em 0; }
+.katex { font-size:1.08em; }
+hr { border:none; border-top:1px solid var(--hair); }
+</style>
+<script src="katex.min.js"></script>
+<script src="marked.min.js"></script>
+<script src="render.js"></script>
+</head><body><div id="c"></div>
+<script>
+function report() { try { Android.h(Math.ceil(document.getElementById('c').getBoundingClientRect().height)); } catch (e) {} }
+function setStyle(ink, sec, hair, fs, lh) {
+  var r = document.documentElement.style;
+  r.setProperty('--ink', ink); r.setProperty('--sec', sec); r.setProperty('--hair', hair);
+  r.setProperty('--fs', fs + 'px'); r.setProperty('--lh', lh + 'px');
+}
+function render(src) {
+  var c = document.getElementById('c');
+  try { c.innerHTML = cuotiRich.toHtml(src, katex, marked); } catch (e) { c.textContent = src; }
+  report();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(report);
+  setTimeout(report, 300);
+}
+if (window.ResizeObserver) new ResizeObserver(report).observe(document.getElementById('c'));
+</script>
+</body></html>

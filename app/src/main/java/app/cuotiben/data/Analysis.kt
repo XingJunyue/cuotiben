@@ -5,7 +5,7 @@ import java.util.Calendar
 import kotlin.math.ceil
 import kotlin.math.min
 
-enum class Dim(val label: String) { Subject("学科"), Tag("标签"), Knowledge("知识点") }
+enum class Dim(val label: String) { Subject("学科"), Cause("错因"), Tag("标签"), Knowledge("知识点") }
 
 data class Weak(
     val key: String, val count: Int, val errorRate: Float, val avgLapses: Float,
@@ -28,7 +28,7 @@ object Analysis {
     fun groups(qs: List<Question>, logs: Map<String, List<ReviewLog>>, dim: Dim): List<Weak> {
         val buckets = HashMap<String, MutableList<Question>>()
         for (q in qs) {
-            val keys = when (dim) { Dim.Subject -> listOf(q.subject); Dim.Tag -> q.tagList; Dim.Knowledge -> q.knowledgeList }
+            val keys = when (dim) { Dim.Subject -> listOf(q.subject); Dim.Cause -> q.causeList; Dim.Tag -> q.tagList; Dim.Knowledge -> q.knowledgeList }
             keys.forEach { buckets.getOrPut(it) { mutableListOf() } += q }
         }
         return buckets.map { (k, list) ->
@@ -64,34 +64,49 @@ object Analysis {
     }
 
     data class ExamPlan(
-        val daysLeft: Int, val target: Int, val done: Int, val queue: List<Question>,
-        val unseen: Int, val pool: Int, val passed: Boolean,
+        /** 最近的一场（首页/小组件显示它）。 */
+        val exam: Exam, val daysLeft: Int, val target: Int, val done: Int, val queue: List<Question>,
+        val unseen: Int, val pool: Int, val passed: Boolean = false,
+        /** 还没考的场数。 */
+        val upcoming: Int = 1,
     )
 
+    /** 距考试还有几天（考试当天 = 0；已过 = 负数）。 */
+    fun daysLeft(e: Exam, now: Long): Int = Math.round((startOfDay(e.date) - startOfDay(now)) / Fsrs.DAY.toDouble()).toInt()
+
+    fun upcomingExams(exams: List<Exam>, now: Long): List<Exam> = exams.filter { daysLeft(it, now) >= 0 }.sortedBy { it.date }
+
     /**
-     * 考前模式：考试前每道题（所选学科）至少过一遍。今天的新题配额 = ⌈考前尚未复习过的题 ÷ 剩余天数⌉，
-     * 按弱点分从高到低先排；再加上已到期的题。
+     * 考前模式（多场考试合并）：每场考试前，范围内每道题至少过一遍。每场的新题配额 = ⌈考前还没复习过的题 ÷ 剩余天数⌉，
+     * 弱点分高的先来；再加上已到期的题。越近的考试排越前，同一道题只排一次。[qs] 应为未归档的题。
      */
-    fun examPlan(p: Prefs, qs: List<Question>, logs: List<ReviewLog>, now: Long): ExamPlan? {
-        if (!p.examEnabled || p.examDate == 0L) return null
-        val subs = p.examSubjects
-        val pool = qs.filter { subs.isEmpty() || it.subject in subs }
-        val byQ = logs.groupBy { it.questionId }
+    fun examPlan(exams: List<Exam>, qs: List<Question>, logs: List<ReviewLog>, now: Long): ExamPlan? {
+        val upcoming = upcomingExams(exams, now)
+        if (upcoming.isEmpty()) return null
         val sod = startOfDay(now)
-        val passed = p.examDate < sod
-        val daysLeft = if (passed) 0 else ((p.examDate - sod + Fsrs.DAY - 1) / Fsrs.DAY).toInt().coerceAtLeast(1)
-        val ids = pool.map { it.id }.toHashSet()
-        val seenBefore = logs.filter { it.at >= p.examStart && it.at < sod && it.questionId in ids }.map { it.questionId }.toHashSet()
-        val doneToday = logs.filter { it.at >= sod && it.questionId in ids }.map { it.questionId }.toHashSet()
-        val unseenBefore = pool.filter { it.id !in seenBefore }
-        val quota = if (daysLeft == 0) 0 else ceil(unseenBefore.size / daysLeft.toDouble()).toInt()
-        val doneNew = unseenBefore.count { it.id in doneToday }
+        val byQ = logs.groupBy { it.questionId }
         val w = { q: Question -> weakness(q, byQ[q.id] ?: emptyList()) }
-        val remainingNew = unseenBefore.filter { it.id !in doneToday }.sortedByDescending(w).take((quota - doneNew).coerceAtLeast(0))
-        val newIds = remainingNew.map { it.id }.toHashSet()
-        val dueNow = pool.filter { it.due <= now && it.id !in newIds && (it.id !in doneToday || it.due <= now) }.sortedByDescending(w)
-        val queue = (dueNow + remainingNew).distinctBy { it.id }
-        val unseenAll = pool.count { it.id !in seenBefore && it.id !in doneToday }
-        return ExamPlan(daysLeft, doneToday.size + queue.size, doneToday.size, queue, unseenAll, pool.size, passed)
+        val doneToday = logs.filter { it.at >= sod }.map { it.questionId }.toHashSet()
+        val queue = LinkedHashMap<String, Question>()
+        val union = HashMap<String, Question>()
+        val unseenAll = HashSet<String>()
+        for (e in upcoming) {
+            val pool = qs.filter { e.subjects.isEmpty() || it.subject in e.subjects }
+            pool.forEach { union[it.id] = it }
+            val days = daysLeft(e, now).coerceAtLeast(1)
+            val ids = pool.map { it.id }.toHashSet()
+            val seenBefore = logs.filter { it.at >= e.start && it.at < sod && it.questionId in ids }.map { it.questionId }.toHashSet()
+            val unseenBefore = pool.filter { it.id !in seenBefore }
+            unseenBefore.filter { it.id !in doneToday }.forEach { unseenAll += it.id }
+            val quota = ceil(unseenBefore.size / days.toDouble()).toInt()
+            val doneNew = unseenBefore.count { it.id in doneToday }
+            // 先这一场到期的题，再这一场今天的新题配额
+            pool.filter { it.due <= now }.sortedByDescending(w).forEach { queue.putIfAbsent(it.id, it) }
+            unseenBefore.filter { it.id !in doneToday && it.id !in queue }.sortedByDescending(w)
+                .take((quota - doneNew).coerceAtLeast(0)).forEach { queue.putIfAbsent(it.id, it) }
+        }
+        val done = doneToday.count { it in union }
+        val first = upcoming.first()
+        return ExamPlan(first, daysLeft(first, now), done + queue.size, done, queue.values.toList(), unseenAll.size, union.size, false, upcoming.size)
     }
 }

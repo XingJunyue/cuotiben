@@ -13,7 +13,7 @@ android {
         // versionCode 单调递增（CI 运行号，至少 3，保证能覆盖安装 0.1.2）；versionName 见 gradle.properties
         val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "3").toInt()
         versionCode = maxOf(run, 3)
-        versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.4")
+        versionName = providers.gradleProperty("appVersionName").getOrElse("0.2.0")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     // v1：固定的调试签名（仓库内 signing/debug.keystore，非机密），保证每次 CI 包签名一致、
@@ -76,6 +76,9 @@ dependencies {
     implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // 0.2.0：识字（ML Kit 中文，模型打包在 APK 内，离线、无需 Play 服务）与桌面小组件（Glance）
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("androidx.glance:glance-appwidget:1.1.1")
     testImplementation("junit:junit:4.13.2")
     // 启动冒烟测试（Robolectric 真跑 CuotiApp + MainActivity，并逐个组合四个底栏页面）
     testImplementation(bom)
@@ -83,5 +86,6 @@ dependencies {
     testImplementation("androidx.test:core-ktx:1.6.1")
     testImplementation("androidx.test.ext:junit-ktx:1.2.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.glance:glance-appwidget-testing:1.1.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

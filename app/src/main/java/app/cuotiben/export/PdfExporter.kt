@@ -20,12 +20,12 @@ object PdfExporter {
     /**
      * @param onePerPage 每题单独一页（笔记本批量来源用）
      * @param revisedIds 这些题标「修订」
-     * @param imageOf 题图字节（默认取本地原图/缩略图）
+     * @param imagesOf 题目各张图（分组名, 字节），默认取本地原图/缩略图
      */
     fun write(
         out: OutputStream, qs: List<Question>, includeAnswers: Boolean, images: ImageStore, title: String,
         onePerPage: Boolean = false, revisedIds: Set<String> = emptySet(),
-        imageOf: (Question) -> ByteArray? = { images.bestLocalBytes(it.id) },
+        imagesOf: (Question) -> List<Pair<String, ByteArray>> = { q -> q.imageList.mapNotNull { img -> images.bestLocalBytes(img.key)?.let { app.cuotiben.data.QImage.label(img.group) to it } } },
     ) {
         val doc = PdfDocument()
         val ink = LightHatch.ink.toArgb(); val sec = LightHatch.secondary.toArgb(); val hair = LightHatch.hairline.toArgb()
@@ -82,9 +82,14 @@ object PdfExporter {
             page!!.canvas.drawText(meta, W - M - capsP.measureText(meta), y + 10f, capsP)
             y += 20f
             block(q.text, bodyP)
-            if (q.hasImage) imageOf(q)?.let { b ->
+            // 不附答案时只印题干图
+            val pics = (if (q.imageList.isNotEmpty()) imagesOf(q) else emptyList())
+                .filter { includeAnswers || it.first == app.cuotiben.data.QImage.label(app.cuotiben.data.QImage.Q) }
+            val multi = pics.map { it.first }.distinct().size > 1
+            for ((label, b) in pics) {
+                if (multi) { ensure(28f); page!!.canvas.drawText(label, M, y + 9f, capsP); y += 14f }
                 BitmapFactory.decodeByteArray(b, 0, b.size)?.let { bmp ->
-                    val maxH = if (onePerPage) 420f else 300f
+                    val maxH = (if (onePerPage) 420f else 300f) / (if (pics.size > 1) 1.4f else 1f)
                     val scale = minOf(cw / bmp.width.toFloat(), maxH / bmp.height)
                     val iw = bmp.width * scale; val ih = bmp.height * scale
                     ensure(ih + 8f)
@@ -95,6 +100,7 @@ object PdfExporter {
             }
             if (includeAnswers) {
                 if (onePerPage) labeled("标签", q.tagList.joinToString("、"))
+                if (q.causeList.isNotEmpty()) labeled("错因", q.causeList.joinToString("、"))
                 labeled("我的错解", q.wrongAnswer)
                 labeled("正确答案", q.correctAnswer)
                 labeled("笔记", q.note)

@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ReviewTab() {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
-    val qs by repo.questions.collectAsState(initial = null)
+    val qs by repo.activeQuestions.collectAsState(initial = null)
     val logs by repo.logs.collectAsState(initial = emptyList())
     val list = qs
     Column(Modifier.fillMaxSize()) {
@@ -45,7 +45,7 @@ fun ReviewTab() {
         if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() } } else {
             val now = remember(list, logs) { System.currentTimeMillis() }
             val t = remember(list, logs) { Analysis.today(list, logs, now) }
-            val plan = remember(list, logs, repo.prefs.examEnabled, repo.prefs.examDate, repo.prefs.examSubjects) { Analysis.examPlan(repo.prefs, list, logs, now) }
+            val plan = remember(list, logs, repo.prefs.examsJson) { Analysis.examPlan(repo.exams, list, logs, now) }
             val sod = Analysis.startOfDay(now)
             val reviewedToday = remember(logs) { logs.filter { it.at >= sod }.map { it.questionId }.toSet() }
             val upcoming = remember(list, now) { list.filter { it.due < sod + 7 * Fsrs.DAY || it.id in reviewedToday }.sortedBy { it.due }.take(30) }
@@ -55,7 +55,6 @@ fun ReviewTab() {
                     Spacer(Modifier.height(Space.s10))
                     when {
                         list.isEmpty() -> NoteCard("还没开始", "错题本还是空的。先去「错题」记几道，明天这里就有复习了。")
-                        plan != null && plan.passed -> NoteCard("考试结束", "${repo.prefs.examName.ifBlank { "这场考试" }}已经过去了。辛苦了！可以在右上角结束考前模式。")
                         plan != null -> {
                             ExamHero(plan) { if (plan.queue.isNotEmpty()) nav.push(Route.Review(ReviewMode.Exam)) }
                             Spacer(Modifier.height(Space.s20))
@@ -122,11 +121,11 @@ fun ReviewSession(mode: ReviewMode) {
     }
 
     LaunchedEffect(Unit) {
-        val qs = repo.dao.all(); val logs = repo.dao.allLogs(); val now = System.currentTimeMillis()
+        val qs = repo.dao.all().filter { !it.archived }; val logs = repo.dao.allLogs(); val now = System.currentTimeMillis()
         val byQ = logs.groupBy { it.questionId }
         val ids = when (mode) {
             ReviewMode.Due -> qs.filter { it.due <= now }.sortedBy { it.due }.map { it.id }
-            ReviewMode.Exam -> Analysis.examPlan(repo.prefs, qs, logs, now)?.queue?.map { it.id } ?: emptyList()
+            ReviewMode.Exam -> Analysis.examPlan(repo.exams, qs, logs, now)?.queue?.map { it.id } ?: emptyList()
             is ReviewMode.Filter -> Analysis.groups(qs, byQ, mode.dim).firstOrNull { it.key == mode.key }?.ids?.take(30) ?: emptyList()
             is ReviewMode.Single -> listOf(mode.id)
         }
@@ -210,7 +209,7 @@ private fun ReviewCard(q: Question, revealed: Boolean) {
                 }
             }
             Spacer(Modifier.height(Space.s14))
-            if (q.text.isNotBlank()) HText(q.text, Type.body.copy(fontSize = Type.rowTitle.fontSize))
+            if (q.text.isNotBlank()) RichText(q.text, style = Type.body.copy(fontSize = Type.rowTitle.fontSize))
             if (thumb != null) {
                 Spacer(Modifier.height(Space.s12))
                 Image(thumb, "题目照片", contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth().heightIn(max = Size.photoMax).clip(Radius.plate).border(Size.hairline, c.hairline, Radius.plate))
@@ -218,10 +217,12 @@ private fun ReviewCard(q: Question, revealed: Boolean) {
             AnimatedVisibility(revealed, enter = fadeIn() + expandVertically(), exit = fadeOut()) {
                 Column {
                     Spacer(Modifier.height(Space.s14)); Hairline()
-                    if (q.wrongAnswer.isNotBlank()) { Spacer(Modifier.height(Space.s12)); HText("我的错解", Type.caps, color = c.secondary); HText(q.wrongAnswer, Type.body, color = c.warmInk) }
+                    if (q.wrongAnswer.isNotBlank()) { Spacer(Modifier.height(Space.s12)); HText("我的错解", Type.caps, color = c.secondary); RichText(q.wrongAnswer, color = c.warmInk) }
                     Spacer(Modifier.height(Space.s12)); HText("正确答案", Type.caps, color = c.secondary)
-                    HText(q.correctAnswer.ifBlank { "（没有填写，对照照片或笔记）" }, Type.body.copy(fontWeight = Type.rowTitle.fontWeight))
-                    if (q.note.isNotBlank()) { Spacer(Modifier.height(Space.s12)); HText("笔记", Type.caps, color = c.secondary); HText(q.note, Type.hand) }
+                    if (q.correctAnswer.isBlank()) HText("（没有填写，对照照片或笔记）", Type.body)
+                    else RichText(q.correctAnswer, style = Type.body.copy(fontWeight = Type.rowTitle.fontWeight))
+                    if (q.causeList.isNotEmpty()) { Spacer(Modifier.height(Space.s12)); HText("错因 · " + q.causeList.joinToString("、"), Type.caps, color = c.secondary) }
+                    if (q.note.isNotBlank()) { Spacer(Modifier.height(Space.s12)); HText("笔记", Type.caps, color = c.secondary); RichText(q.note, style = Type.hand) }
                     if (q.knowledgeList.isNotEmpty()) { Spacer(Modifier.height(Space.s12)); HText("知识点 · " + q.knowledgeList.joinToString("、"), Type.caps, color = c.secondary) }
                 }
             }

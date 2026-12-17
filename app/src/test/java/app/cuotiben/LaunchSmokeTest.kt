@@ -1,15 +1,24 @@
 package app.cuotiben
 
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onRoot
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.cuotiben.data.Analysis
 import app.cuotiben.data.Draft
+import app.cuotiben.data.Exam
+import app.cuotiben.data.QImage
 import app.cuotiben.data.Prefs
 import app.cuotiben.ui.Route
 import app.cuotiben.fsrs.Rating
+import app.cuotiben.fsrs.Fsrs
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,6 +93,52 @@ class LaunchSmokeTest {
             compose.waitForIdle()
         }
         assertTrue("科目管理里应有新科目", app.repo.subjects.map { it.name }.containsAll(listOf("高等数学", "大学物理", "线性代数")))
+
+        // —— 0.2.0 新屏幕：考试列表、题目详情（多图分组 + 错因）、助手对话、分享图片 → 裁剪 → 保存、搜索、筛选 ——
+        fun has(t: String) = compose.onAllNodesWithText(t, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun hasDesc(t: String) = compose.onAllNodesWithContentDescription(t, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun push(r: Route) { compose.activityRule.scenario.onActivity { it.nav.push(r) }; compose.waitForIdle(); compose.onRoot().assertExists(); println("SMOKE route $r composed OK") }
+        fun pop() { compose.activityRule.scenario.onActivity { it.nav.pop() }; compose.waitForIdle() }
+        val now = System.currentTimeMillis()
+        compose.runOnIdle { app.repo.saveExam(Exam("e1", "高数期末", Analysis.startOfDay(now) + 5 * Fsrs.DAY, listOf("高等数学"), now)) }
+        compose.waitForIdle()
+        cycleTabs("exam")
+        assertTrue("首页应显示最近一场考试", has("高数期末"))
+        push(Route.Exam); assertTrue(has("添加考试")); assertTrue(has("高数期末")); pop()
+
+        val qid = runBlocking { app.repo.dao.all().first { it.subject == "高等数学" }.id }
+        push(Route.Detail(qid)); assertTrue("错因芯片", has("计算失误")); assertTrue(hasDesc("对话讲题")); pop()
+        push(Route.Detail(qid, chat = true)); assertTrue("对话 sheet 应出来", has("开始讲解")); pop()
+
+        // 分享进来一张截图：直接进裁剪
+        val shot = java.io.File(app.cacheDir, "smoke-shot.jpg").also { f ->
+            val b = android.graphics.Bitmap.createBitmap(120, 160, android.graphics.Bitmap.Config.ARGB_8888)
+            f.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        }
+        val before = runBlocking { app.repo.dao.all().size }
+        push(Route.Edit(null, listOf(shot.path)))
+        compose.waitUntil(5000) { has("用这张") }
+        assertTrue(hasDesc("旋转 90°"))
+        compose.onNodeWithText("用这张").performClick()
+        compose.waitUntil(5000) { !has("用这张") && hasDesc("移除题干") }
+        compose.onNodeWithText("保存").performClick()
+        compose.waitUntil(5000) { runBlocking { app.repo.dao.all().size } == before + 1 }
+        compose.waitForIdle()
+        val withImg = runBlocking { app.repo.dao.all().first { it.imageList.isNotEmpty() } }
+        assertEquals(QImage.Q, withImg.imageList.single().group)
+        push(Route.Detail(withImg.id)); assertTrue("题干图分组", has("题干图")); pop()
+
+        // 搜索 + 筛选 sheet
+        compose.activityRule.scenario.onActivity { it.nav.stack.clear(); it.nav.tab = 0 }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("搜索").performClick(); compose.waitForIdle()
+        assertTrue("搜索框", has("搜题目、答案、笔记、标签"))
+        compose.onNodeWithContentDescription("筛选").performClick(); compose.waitForIdle()
+        assertTrue("筛选 sheet", has("掌握状态"))
+        compose.onAllNodesWithContentDescription("关闭").onFirst().performClick(); compose.waitForIdle()
+        assertFalse("筛选 sheet 应关上", has("掌握状态"))
+        compose.onNodeWithContentDescription("关闭搜索").performClick(); compose.waitForIdle()
+        cycleTabs("v020")
         Thread.sleep(500); compose.waitForIdle()
         val crash = CrashGuard.pending(app)
         if (crash != null) println("SMOKE background crash recorded:\n$crash")

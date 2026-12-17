@@ -16,6 +16,7 @@ import app.cuotiben.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -30,9 +31,14 @@ data class Draft(
     val id: String? = null, val subject: String = "", val text: String = "",
     val wrongAnswer: String = "", val correctAnswer: String = "", val note: String = "",
     val tags: String = "", val knowledge: String = "",
-    val newImage: Uri? = null, val removeImage: Boolean = false,
     /** 科目 id；为空时按 [subject] 名字找，找不到就新建一门。 */
     val subjectId: String = "",
+    /** 错因（逗号分隔）。 */
+    val errorCause: String = "",
+    /** 保留的已有图片；null = 全部保留。 */
+    val keepImages: List<QImage>? = null,
+    /** 新加的图片：(分组, 文件/内容 Uri)。 */
+    val addImages: List<Pair<String, Uri>> = emptyList(),
 )
 
 /** AI 归类结果。[subject] 一定是用户已有科目之一（或 null）；[newSubject] 是列表里没有时建议新建的名字。 */
@@ -42,7 +48,7 @@ data class AiSuggestion(val subject: String?, val knowledge: List<String>, val n
 data class AiNote(val sug: AiSuggestion, val fromId: String?)
 
 class Repo(private val ctx: Context) {
-    val db = Room.databaseBuilder(ctx, Db::class.java, "cuotiben.db").addMigrations(Db.MIGRATION_1_2).build()
+    val db = Room.databaseBuilder(ctx, Db::class.java, "cuotiben.db").addMigrations(Db.MIGRATION_1_2, Db.MIGRATION_2_3).build()
     val dao = db.dao()
     val prefs = Prefs(ctx)
     val images = ImageStore(ctx)
@@ -51,6 +57,8 @@ class Repo(private val ctx: Context) {
     private val syncLock = Mutex()
 
     val questions: Flow<List<Question>> = dao.observe()
+    /** 未归档的题（复习、统计、首页用）。 */
+    val activeQuestions: Flow<List<Question>> = dao.observe().map { l -> l.filter { !it.archived } }
     val logs: Flow<List<ReviewLog>> = dao.observeLogs()
     fun question(id: String) = dao.observeOne(id)
     val notebookPendingCount = dao.observeNotebookPending()
@@ -125,6 +133,7 @@ class Repo(private val ctx: Context) {
             }
         }
         prefs.examSubjects = prefs.examSubjects.map { if (it == old.name) n else it }
+        prefs.examsJson = Exam.encode(prefs.exams.map { e -> e.copy(subjects = e.subjects.map { if (it == old.name) n else it }) })
         requestSync()
         true
     }
@@ -152,7 +161,10 @@ class Repo(private val ctx: Context) {
         } else if (prefs.lastSubjectId == id) prefs.lastSubjectId = ""
         val name = subjectById(id)?.name
         editSubjects { Subjects.remove(it, id) to Unit }
-        if (name != null) prefs.examSubjects = prefs.examSubjects.filter { it != name }
+        if (name != null) {
+            prefs.examSubjects = prefs.examSubjects.filter { it != name }
+            prefs.examsJson = Exam.encode(prefs.exams.map { e -> e.copy(subjects = e.subjects.filter { it != name }) })
+        }
         prefs.notebookMap = JSONObject(prefs.notebookMap).apply { remove(id) }.toString()
         prefs.notebookMeta = JSONObject(prefs.notebookMeta).apply { remove(id) }.toString()
         true
@@ -218,10 +230,13 @@ class Repo(private val ctx: Context) {
         val now = System.currentTimeMillis()
         val old = d.id?.let { dao.get(it) }
         val id = old?.id ?: UUID.randomUUID().toString()
-        var hasImage = old?.hasImage ?: false
-        var uploaded = old?.imageUploaded ?: false
-        if (d.removeImage) { hasImage = false; uploaded = false; images.deleteAll(id) }
-        if (d.newImage != null && images.import(d.newImage, id)) { hasImage = true; uploaded = false }
+        val oldImgs = old?.imageList ?: emptyList()
+        val kept = d.keepImages?.let { keep -> oldImgs.filter { o -> keep.any { it.key == o.key } } } ?: oldImgs
+        val removed = oldImgs.filter { o -> kept.none { it.key == o.key } }
+        removed.forEach { images.deleteAll(it.key) }
+        val added = d.addImages.mapNotNull { (g, uri) -> val k = images.newKey(id); if (images.import(uri, k)) QImage(k, g) else null }
+        val allImgs = kept + added
+        val cover = allImgs.firstOrNull { it.group == QImage.Q } ?: allImgs.firstOrNull()
         val subj = d.subjectId.takeIf { it.isNotEmpty() }?.let { subjectById(it) } ?: ensureSubject(d.subject.ifBlank { "其他" })
         prefs.lastSubjectId = subj.id
         if (!prefs.subjectsSetupDone) prefs.subjectsSetupDone = true
@@ -230,13 +245,15 @@ class Repo(private val ctx: Context) {
             subject = subj.name, subjectId = subj.id, text = d.text.trim(), wrongAnswer = d.wrongAnswer.trim(),
             correctAnswer = d.correctAnswer.trim(), note = d.note.trim(),
             tags = joinList(splitList(d.tags)), knowledge = joinList(splitList(d.knowledge)),
-            hasImage = hasImage, imageUploaded = uploaded,
-            imageDriveId = if (d.removeImage) null else base.imageDriveId,
+            errorCause = joinList(splitList(d.errorCause).filter { it in ErrorCause.all }),
+            images = QImage.encode(allImgs), hasImage = allImgs.isNotEmpty(),
+            imageDriveId = cover?.driveId, imageUploaded = allImgs.all { it.uploaded },
             updatedAt = now, dirty = true,
             notebookPending = prefs.notebookEnabled || base.notebookPending,
         )
-        // 删除图片时把 Drive 上的旧图一并删掉（后台）
-        if (d.removeImage && base.imageDriveId != null) scope.launch { runCatching { driveToken()?.let { Drive(it).delete(base.imageDriveId) } } }
+        // 删掉的图片：Drive 上的旧图一并删掉（后台）
+        val gone = removed.mapNotNull { it.driveId }
+        if (gone.isNotEmpty()) scope.launch { runCatching { driveToken()?.let { t -> gone.forEach { Drive(t).delete(it) } } } }
         dao.upsert(q)
         requestSync()
         if (autoClassify && prefs.aiConfigured && prefs.aiAutoSubject) scope.launch { runCatching { classifyAfterSave(q.id) } }
@@ -261,24 +278,65 @@ class Repo(private val ctx: Context) {
         val now = System.currentTimeMillis()
         val s = fsrs.review(q.card, r, now)
         dao.insertLog(ReviewLog(questionId = id, rating = r.g, at = now, elapsedDays = s.elapsedDays, intervalMs = s.intervalMs))
-        dao.upsert(q.withCard(s.card).copy(updatedAt = now, dirty = true))
+        val streak = if (r == Rating.Good || r == Rating.Easy) q.correctStreak + 1 else 0
+        val th = prefs.archiveAfter
+        val archive = !q.archived && th > 0 && streak >= th
+        dao.upsert(q.withCard(s.card).copy(updatedAt = now, dirty = true, correctStreak = streak, archived = q.archived || archive))
+        if (archive) notices.tryEmit("No. ${q.serial} 连续答对 $streak 次，已归档")
         requestSync()
     }
 
-    suspend fun loadThumb(q: Question): ImageBitmap? = withContext(Dispatchers.IO) {
-        if (!q.hasImage) return@withContext null
-        val f = images.thumb(q.id) ?: run {
-            val did = q.imageDriveId ?: return@withContext null
-            val t = driveToken() ?: return@withContext null
-            runCatching { images.saveThumbFromRemote(q.id, Drive(t).download(did)) }
-            images.thumb(q.id)
-        } ?: return@withContext null
+    /** 封面图（或指定的一张）的缩略图；本地没有就从 Drive 取回。 */
+    suspend fun loadThumb(q: Question, img: QImage? = q.coverImage): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (img == null) return@withContext null
+        val f = ensureThumb(img) ?: return@withContext null
         runCatching { BitmapFactory.decodeFile(f.path)?.asImageBitmap() }.getOrNull()
     }
 
+    private suspend fun ensureThumb(img: QImage): java.io.File? = images.thumb(img.key) ?: run {
+        val did = img.driveId ?: return null
+        val t = driveToken() ?: return null
+        runCatching { images.saveThumbFromRemote(img.key, Drive(t).download(did)) }
+        images.thumb(img.key)
+    }
+
+    /** 一道题所有图片的字节（按 题干→我的解法→标准解答），本地没有的从 Drive 取；给 PDF / 笔记本。 */
+    suspend fun imageBytes(q: Question, driveTok: String? = null): List<Pair<String, ByteArray>> = withContext(Dispatchers.IO) {
+        val tok = driveTok ?: if (q.imageList.any { images.bestLocalBytes(it.key) == null }) runCatching { driveToken() }.getOrNull() else null
+        q.imageList.sortedBy { QImage.groups.indexOf(it.group) }.mapNotNull { img ->
+            val b = images.bestLocalBytes(img.key) ?: img.driveId?.let { did -> tok?.let { t -> runCatching { Drive(t).download(did) }.getOrNull() } }
+            b?.let { QImage.label(img.group) to it }
+        }
+    }
+
+    // ——————————————— 0.2.0：错因 / 归档 / 考试 ———————————————
+
+    suspend fun setCauses(id: String, causes: String) = withContext(Dispatchers.IO) { touch(id) { it.copy(errorCause = causes) } }
+
+    /** 手动归档 / 取消归档（取消时连续答对清零，免得马上又被自动归档）。 */
+    suspend fun setArchived(id: String, on: Boolean) = withContext(Dispatchers.IO) {
+        touch(id) { it.copy(archived = on, correctStreak = if (on) it.correctStreak else 0) }
+    }
+
+    val exams: List<Exam> get() = prefs.exams
+
+    fun saveExam(e: Exam) {
+        val l = prefs.exams
+        prefs.examsJson = Exam.encode(if (l.any { it.id == e.id }) l.map { if (it.id == e.id) e else it } else l + e)
+        refreshWidget()
+    }
+
+    fun deleteExam(id: String) { prefs.examsJson = Exam.encode(prefs.exams.filter { it.id != id }); refreshWidget() }
+
+    /** 桌面小组件刷新（没有放小组件时什么也不做）。 */
+    fun refreshWidget() { scope.launch { runCatching { app.cuotiben.widget.CuotiWidget.refresh(ctx) } } }
+
     // ——————————————— 同步 ———————————————
 
-    fun requestSync() { runCatching { enqueueSync() }.onFailure { android.util.Log.w("Repo", "requestSync failed", it) } }
+    fun requestSync() {
+        runCatching { enqueueSync() }.onFailure { android.util.Log.w("Repo", "requestSync failed", it) }
+        refreshWidget()
+    }
 
     private fun enqueueSync() {
         val req = OneTimeWorkRequestBuilder<SyncWorker>()
@@ -327,33 +385,54 @@ class Repo(private val ctx: Context) {
             val id = f.name.removePrefix("q_").removeSuffix(".json")
             val l = local[id]
             if (l == null || f.updatedAt > l.updatedAt) {
-                val (q, logs) = Codec.fromJson(JSONObject(String(drive.download(f.id))), l)
-                dao.replaceWithLogs(q.copy(driveFileId = f.id, dirty = false), logs)
+                val dec = Codec.decode(JSONObject(String(drive.download(f.id))), l)
+                val q = dec.q
+                dao.replaceWithLogs(q.copy(driveFileId = f.id, dirty = false), dec.logs)
+                dec.chat?.let { dao.replaceChat(id, it) }
                 adoptSubject(q)
-                if (q.deleted) images.deleteAll(id)
-                else if (l != null && l.hasImage && q.imageDriveId != l.imageDriveId) images.thumbFile(id).delete()
+                val oldImgs = l?.imageList ?: emptyList()
+                if (q.deleted) (oldImgs.map { it.key } + id).distinct().forEach { images.deleteAll(it) }
+                else for (o in oldImgs) {
+                    val n = q.imageList.firstOrNull { it.key == o.key }
+                    if (n == null) images.deleteAll(o.key) else if (n.driveId != o.driveId) images.thumbFile(o.key).delete()
+                }
             } else if (l.driveFileId == null) dao.upsert(l.copy(driveFileId = f.id))
         }
         for (q in dao.dirty()) {
             val rf = byName["q_${q.id}.json"]
             if (rf != null && rf.updatedAt > q.updatedAt) continue
             var cur = q
+            var uploadedNow = emptyMap<String, String>() // key → driveId
             if (q.deleted) {
-                q.imageDriveId?.let { drive.delete(it) }
+                q.imageList.forEach { img -> img.driveId?.let { drive.delete(it) }; images.deleteAll(img.key) }
                 images.deleteAll(q.id)
-                cur = cur.copy(imageDriveId = null, imageUploaded = false)
-            } else if (q.hasImage && !q.imageUploaded) {
-                val pf = images.pendingFile(q.id)
-                if (pf.exists()) {
-                    val imgId = drive.put(q.imageDriveId ?: byName["img_${q.id}.jpg"]?.id, "img_${q.id}.jpg", "image/jpeg", pf.readBytes(), q.updatedAt)
-                    cur = cur.copy(imageDriveId = imgId, imageUploaded = true)
-                    if (!prefs.notebookEnabled || !cur.notebookPending) images.deletePending(q.id)
+                cur = cur.copy(imageDriveId = null, imageUploaded = false, images = if (q.images.isEmpty()) "" else "[]", hasImage = false)
+            } else if (q.imageList.any { !it.uploaded }) {
+                val up = HashMap<String, String>()
+                val imgs = q.imageList.map { img ->
+                    if (img.uploaded) return@map img
+                    val pf = images.pendingFile(img.key)
+                    if (!pf.exists()) return@map img
+                    val did = drive.put(img.driveId ?: byName["img_${img.key}.jpg"]?.id, "img_${img.key}.jpg", "image/jpeg", pf.readBytes(), q.updatedAt)
+                    up[img.key] = did
+                    if (!prefs.notebookEnabled || !cur.notebookPending) images.deletePending(img.key)
+                    img.copy(driveId = did, uploaded = true)
                 }
+                uploadedNow = up
+                cur = withImages(cur, imgs)
             }
-            val fid = drive.put(cur.driveFileId ?: rf?.id, "q_${q.id}.json", "application/json", Codec.toJson(cur, dao.logsFor(q.id)).toString().toByteArray(), cur.updatedAt)
+            val fid = drive.put(cur.driveFileId ?: rf?.id, "q_${q.id}.json", "application/json", Codec.toJson(cur, dao.logsFor(q.id), dao.chatFor(q.id)).toString().toByteArray(), cur.updatedAt)
             val now = dao.get(q.id) ?: continue
-            dao.upsert(now.copy(dirty = now.updatedAt != q.updatedAt, driveFileId = fid, imageDriveId = cur.imageDriveId, imageUploaded = cur.imageUploaded))
+            // 上传途中题目可能又被编辑：把这次传上去的 driveId 合进最新的图片列表
+            val merged = if (uploadedNow.isEmpty()) now else withImages(now, now.imageList.map { i -> uploadedNow[i.key]?.let { i.copy(driveId = it, uploaded = true) } ?: i })
+            dao.upsert(merged.copy(dirty = now.updatedAt != q.updatedAt, driveFileId = fid))
         }
+    }
+
+    /** 换图片列表，同步更新旧版单图字段（封面图）。 */
+    private fun withImages(q: Question, imgs: List<QImage>): Question {
+        val cover = imgs.firstOrNull { it.group == QImage.Q } ?: imgs.firstOrNull()
+        return q.copy(images = QImage.encode(imgs), hasImage = imgs.isNotEmpty(), imageDriveId = cover?.driveId, imageUploaded = imgs.all { it.uploaded })
     }
 
     // ——————————————— 笔记本 ———————————————
@@ -414,6 +493,7 @@ class Repo(private val ctx: Context) {
         if (q.correctAnswer.isNotBlank()) append("## 正确答案\n${q.correctAnswer}\n\n")
         if (q.note.isNotBlank()) append("## 笔记\n${q.note}\n\n")
         if (q.knowledgeList.isNotEmpty()) append("知识点：${q.knowledgeList.joinToString("、")}\n\n")
+        if (q.causeList.isNotEmpty()) append("错因：${q.causeList.joinToString("、")}\n\n")
         if (q.tagList.isNotEmpty()) append("标签：${q.tagList.joinToString("、")}\n")
     }
 
@@ -433,18 +513,16 @@ class Repo(private val ctx: Context) {
         val api = NotebookApi(tok, prefs.gcpProject)
         try {
             val subjects = (listOfNotNull(subject) + pending.map { it.subjectId }).distinct()
-            val driveTok = if (pending.any { it.hasImage && images.bestLocalBytes(it.id) == null }) runCatching { driveToken() }.getOrNull() else null
+            val driveTok = if (pending.any { q -> q.imageList.any { images.bestLocalBytes(it.key) == null } }) runCatching { driveToken() }.getOrNull() else null
             for (s in subjects) {
                 var nb = ensureNotebook(api, s)
                 val qs = pending.filter { it.subjectId == s }.sortedBy { it.serial }
                 if (qs.isEmpty()) continue
-                val imgs = qs.filter { it.hasImage }.associate { q ->
-                    q.id to (images.bestLocalBytes(q.id) ?: q.imageDriveId?.let { did -> driveTok?.let { t -> runCatching { Drive(t).download(did) }.getOrNull() } })
-                }
+                val imgs = qs.filter { it.imageList.isNotEmpty() }.associate { q -> q.id to imageBytes(q, driveTok) }
                 val revised = qs.filter { it.notebookSource != null }.map { it.id }.toSet()
                 val title = "${subjectById(s)?.name ?: qs.first().subject} 错题 ${day(System.currentTimeMillis())} (${qs.size}题)" + if (revised.isNotEmpty()) " · ${revised.size}题修订" else ""
                 val pdf = java.io.ByteArrayOutputStream().also {
-                    app.cuotiben.export.PdfExporter.write(it, qs, true, images, title, onePerPage = true, revisedIds = revised, imageOf = { q -> imgs[q.id] })
+                    app.cuotiben.export.PdfExporter.write(it, qs, true, images, title, onePerPage = true, revisedIds = revised, imagesOf = { q -> imgs[q.id] ?: emptyList() })
                 }.toByteArray()
                 val src = try { api.addFile(nb, title, pdf, "application/pdf") } catch (e: HttpError) {
                     // 笔记本来源满了：标满、换下一本再传一次
@@ -455,11 +533,11 @@ class Repo(private val ctx: Context) {
                 }
                 bumpCount(s)
                 for (q in qs) {
-                    if (q.imageUploaded) images.pendingFile(q.id).delete()
+                    q.imageList.filter { it.uploaded }.forEach { images.pendingFile(it.key).delete() }
                     val latest = dao.get(q.id) ?: continue
                     // 上传途中又被编辑过：留在队列，下一批作为修订
                     val editedMeanwhile = latest.text != q.text || latest.wrongAnswer != q.wrongAnswer || latest.correctAnswer != q.correctAnswer ||
-                        latest.note != q.note || latest.imageDriveId != q.imageDriveId || latest.hasImage != q.hasImage
+                        latest.note != q.note || latest.images != q.images || latest.hasImage != q.hasImage
                     dao.upsert(latest.copy(notebookPending = editedMeanwhile || latest.subjectId != q.subjectId, notebookSource = src.ifEmpty { "ok" }))
                 }
             }
@@ -516,8 +594,9 @@ class Repo(private val ctx: Context) {
     // ——————————————— 自定义 AI ———————————————
 
     private fun ai() = AiClient(prefs.aiBaseUrl, prefs.aiKey(), prefs.aiModel)
-    private fun imgB64(q: Question): String? = if (!prefs.aiVision || !q.hasImage) null
-        else images.thumb(q.id)?.readBytes()?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+    /** 封面图（看图模型才发），给归类/识别知识点用。 */
+    private fun imgB64(q: Question): String? = if (!prefs.aiVision) null
+        else q.coverImage?.let { images.smallJpeg(it.key) }?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
 
     private fun questionText(q: Question) = buildString {
         append("学科：${q.subject}\n")
@@ -525,22 +604,86 @@ class Repo(private val ctx: Context) {
         if (q.wrongAnswer.isNotBlank()) append("学生的错误答案：${q.wrongAnswer}\n")
         if (q.correctAnswer.isNotBlank()) append("正确答案：${q.correctAnswer}\n")
         if (q.note.isNotBlank()) append("学生笔记：${q.note}\n")
+        if (q.causeList.isNotEmpty()) append("学生自己标的错因：${q.causeList.joinToString("、")}\n")
     }
 
-    fun explain(q: Question): Flow<String> = ai().stream(
-        "你是一位耐心、严谨的大学课程助教。用简体中文讲解，先一句话点出错因，再分步给出正确解法，最后列出要记住的要点。数学式子用纯文本书写，避免 LaTeX。",
-        questionText(q), imgB64(q),
-    )
+    // ——————————————— 助手对话 ———————————————
 
-    fun similar(q: Question): Flow<String> = ai().stream(
-        "你是大学课程的出题助教。根据学生的这道错题，出 3 道考查相同知识点、难度相近但情境不同的「举一反三」练习题。用简体中文和纯文本，格式：\n1. 题目……\n答案：……\n解析：……（一两句）\n题与题之间空一行，不要别的开场白。",
-        questionText(q), imgB64(q),
-    )
+    fun chat(id: String): Flow<List<ChatMsg>> = dao.observeChat(id)
+    /** 正在生成的回答（题目 id → 已收到的文字）。有键 = 正在生成。 */
+    val chatLive = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    /** 上一次失败的原因（题目 id → 中文）。 */
+    val chatError = androidx.compose.runtime.mutableStateMapOf<String, String>()
 
-    /** 题图（看图模型才发）：已保存题目用缩略图；编辑中的新照片现场压缩。 */
+    /** 附给助手的图（看图模型才发）：题干→我的解法→标准解答，最多 3 张。 */
+    private suspend fun chatImages(q: Question): List<String> = if (!prefs.aiVision) emptyList() else
+        q.imageList.sortedBy { QImage.groups.indexOf(it.group) }.take(3).mapNotNull { img ->
+            ensureThumb(img)
+            images.smallJpeg(img.key)?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+        }
+
+    /**
+     * 发一条消息（[kind] 为快捷芯片的种类，自由输入为空）。用户消息立即存进题目；回答在后台流式生成，
+     * 生成完存进题目并随题目同步。离开页面也会继续生成。
+     */
+    fun sendChat(id: String, text: String, kind: String = "") {
+        val t = text.trim()
+        if (t.isEmpty() || chatLive.containsKey(id)) return
+        generate(id, ChatMsg(questionId = id, role = "user", content = t, at = System.currentTimeMillis(), kind = kind))
+    }
+
+    /** 上次没生成成功：不重复存用户消息，直接再生成一次。 */
+    fun retryChat(id: String) { if (!chatLive.containsKey(id)) generate(id, null) }
+
+    private fun generate(id: String, userMsg: ChatMsg?) {
+        chatError.remove(id)
+        chatLive[id] = ""
+        scope.launch {
+            try {
+                val q = dao.get(id) ?: return@launch
+                if (userMsg != null) dao.insertChat(userMsg)
+                val history = dao.chatFor(id)
+                val last = history.lastOrNull()
+                if (last == null || last.role != "user") return@launch
+                val kind = last.kind
+                val imgs = chatImages(q)
+                val sb = StringBuilder()
+                try {
+                    ai().streamChat(chatMessages(q, history, imgs)).collect { sb.append(it); chatLive[id] = sb.toString() }
+                } catch (e: HttpError) {
+                    // 模型不支持看图：去掉图片再试一次
+                    val visionRejected = imgs.isNotEmpty() && sb.isEmpty() && e.code in 400..499 && e.code != 401 && e.code != 403 && e.code != 429
+                    if (!visionRejected) throw e
+                    ai().streamChat(chatMessages(q, history, emptyList())).collect { sb.append(it); chatLive[id] = sb.toString() }
+                }
+                val reply = sb.toString().trim()
+                if (reply.isEmpty()) throw java.io.IOException("助手没有返回内容")
+                dao.insertChat(ChatMsg(questionId = id, role = "assistant", content = reply, at = System.currentTimeMillis(), kind = kind))
+                if (kind == CHAT_SIMILAR) touch(id) { it.copy(similar = reply) } else touch(id) { it }
+            } catch (e: Exception) {
+                chatError[id] = when {
+                    e is HttpError && e.code == 401 -> "接口拒绝了密钥（401），检查 API Key"
+                    e is HttpError && e.code == 404 -> "接口地址或模型名不对（404）"
+                    e is HttpError -> e.friendly()
+                    e is java.io.IOException -> "连不上助手：" + (e.message ?: "网络不可用").take(60)
+                    else -> "出错了：" + (e.message ?: e.javaClass.simpleName).take(60)
+                }
+            } finally { chatLive.remove(id) }
+        }
+    }
+
+    /** 清空这道题的对话。 */
+    suspend fun clearChat(id: String) = withContext(Dispatchers.IO) { dao.deleteChatFor(id); touch(id) { it } }
+
+    suspend fun saveSimilar(id: String, text: String) = withContext(Dispatchers.IO) { touch(id) { it.copy(similar = text.trim()) } }
+    suspend fun saveExplanation(id: String, text: String) = withContext(Dispatchers.IO) {
+        touch(id) { it.copy(note = if (it.note.isBlank()) text.trim() else it.note + "\n\n" + text.trim()) }
+    }
+
+    /** 新题编辑中的图（看图模型才发）：取第一张新照片现场压缩；没有就用已保存的封面图。 */
     suspend fun draftImageB64(d: Draft): String? = withContext(Dispatchers.IO) {
         if (!prefs.aiVision) return@withContext null
-        val uri = d.newImage
+        val uri = d.addImages.firstOrNull { it.first == QImage.Q }?.second ?: d.addImages.firstOrNull()?.second
         if (uri != null) return@withContext runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -552,9 +695,11 @@ class Repo(private val ctx: Context) {
             bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
             Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         }.getOrNull()
-        if (d.removeImage || d.id == null) return@withContext null
+        if (d.id == null) return@withContext null
         val q = dao.get(d.id) ?: return@withContext null
-        imgB64(q)
+        val keep = d.keepImages
+        val img = (if (keep == null) q.imageList else q.imageList.filter { o -> keep.any { it.key == o.key } }).let { l -> l.firstOrNull { it.group == QImage.Q } ?: l.firstOrNull() }
+        img?.let { images.smallJpeg(it.key) }?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
     }
 
     /**
@@ -621,11 +766,6 @@ class Repo(private val ctx: Context) {
         prefs.lastSubjectId = s.id
     }
 
-    suspend fun saveSimilar(id: String, text: String) = withContext(Dispatchers.IO) { touch(id) { it.copy(similar = text.trim()) } }
-    suspend fun saveExplanation(id: String, text: String) = withContext(Dispatchers.IO) {
-        touch(id) { it.copy(note = if (it.note.isBlank()) text.trim() else it.note + "\n\n" + text.trim()) }
-    }
-
     /** 自动识别知识点：只输出 JSON 数组。 */
     suspend fun autoTag(id: String): List<String> = withContext(Dispatchers.IO) {
         val q = dao.get(id) ?: return@withContext emptyList()
@@ -645,10 +785,14 @@ class Repo(private val ctx: Context) {
         val logs = dao.allLogs().groupBy { it.questionId }
         val arr = JSONArray()
         for (q in dao.all()) {
-            val o = Codec.toJson(q, logs[q.id] ?: emptyList())
-            if (includeImages && q.hasImage) {
-                val b = images.bestLocalBytes(q.id) ?: q.imageDriveId?.let { did -> driveToken()?.let { runCatching { Drive(it).download(did) }.getOrNull() } }
-                if (b != null) o.put("image", Base64.encodeToString(b, Base64.NO_WRAP))
+            val o = Codec.toJson(q, logs[q.id] ?: emptyList(), dao.chatFor(q.id))
+            if (includeImages && q.imageList.isNotEmpty()) {
+                val data = JSONObject()
+                for (img in q.imageList) {
+                    val b = images.bestLocalBytes(img.key) ?: img.driveId?.let { did -> driveToken()?.let { runCatching { Drive(it).download(did) }.getOrNull() } }
+                    if (b != null) data.put(img.key, Base64.encodeToString(b, Base64.NO_WRAP))
+                }
+                o.put("imageData", data)
             }
             arr.put(o)
         }
@@ -665,14 +809,24 @@ class Repo(private val ctx: Context) {
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val existing = dao.get(o.getString("id"))
-            val (q, logs) = Codec.fromJson(o, existing)
+            val dec = Codec.decode(o, existing)
+            val q = dec.q
             if (existing != null && existing.updatedAt >= q.updatedAt) { skip++; continue }
             var imported = q.copy(dirty = true, driveFileId = existing?.driveFileId)
-            val img = o.optString("image")
-            if (img.isNotEmpty() && images.importBytes(Base64.decode(img, Base64.NO_WRAP), q.id, keepPending = true)) {
-                imported = imported.copy(hasImage = true, imageUploaded = false, imageDriveId = existing?.imageDriveId)
+            val legacy = o.optString("image")
+            val data = o.optJSONObject("imageData")
+            if (legacy.isNotEmpty() && images.importBytes(Base64.decode(legacy, Base64.NO_WRAP), q.id, keepPending = true)) {
+                // 0.1.x 备份：单图，文件名主体 = 题目 id
+                imported = withImages(imported, listOf(QImage(q.id, QImage.Q, existing?.imageDriveId, false)))
+            } else if (data != null) {
+                // 有图片字节的标记为待上传（云端 driveId 可能属于别的账号）
+                imported = withImages(imported, q.imageList.map { img ->
+                    val b64 = data.optString(img.key)
+                    if (b64.isNotEmpty() && images.importBytes(Base64.decode(b64, Base64.NO_WRAP), img.key, keepPending = true)) img.copy(uploaded = false) else img
+                })
             }
-            dao.replaceWithLogs(imported, logs)
+            dao.replaceWithLogs(imported, dec.logs)
+            dec.chat?.let { dao.replaceChat(q.id, it) }
             adoptSubject(imported)
             n++
         }
@@ -701,6 +855,60 @@ class Repo(private val ctx: Context) {
             return AiSuggestion(match, kps, newSub)
         }
 
+        const val CHAT_EXPLAIN = "explain"; const val CHAT_SIMILAR = "similar"; const val CHAT_REPHRASE = "rephrase"; const val CHAT_GOTIT = "gotit"
+
+        /** 快捷芯片：显示的文字 → 实际发给助手的要求。 */
+        fun chatInstruction(kind: String): String = when (kind) {
+            CHAT_EXPLAIN -> "请按约定的讲法开始讲这道题：先一句思路提示，再分步讲，讲到关键一步停下来问我一个小问题。"
+            CHAT_SIMILAR -> "举一反三：出 2 道考查同一方法、情境不同、难度相近的练习题。每题先写题目，最后统一给出「答案与提示」（每题一两句）。不要开场白。"
+            CHAT_REPHRASE -> "换一种讲法：换个角度（图形直观、类比或更基础的推导）把关键步骤重新讲一遍，更短一些，讲完仍在关键处问我一个小问题。"
+            CHAT_GOTIT -> "我懂了。请用三到五行收尾：点明这道题的方法要点、我最可能的错因，以及下次遇到同类题的一句提醒。不要再提问。"
+            else -> ""
+        }
+
+        /** 讲法（参考一对一讲题）：思路提示 → 分步 → 关键处停下提问 → 方法与错因；可无限追问。 */
+        const val CHAT_SYSTEM = "你是一位耐心、严谨的大学课程讲题老师，正在和学生一对一讨论下面这道错题。规则：\n" +
+            "1. 第一次讲题时：先用一两句给出思路提示（不要直接甩答案）；再分步讲解，每步一个短小标题；讲到最关键的一步时停下来，向学生提一个具体的小问题（以「想一想：」开头），等学生回答后再继续。\n" +
+            "2. 学生回答后：先判断对不对并简短点评，再讲完剩下的步骤；最后点明这类题的方法，并结合学生的错误答案指出可能的错因。\n" +
+            "3. 学生追问时，针对问题回答，简洁具体，不要重复整道题。\n" +
+            "4. 用简体中文和 Markdown；数学式一律用 LaTeX：行内用 \$...\$，独立公式用 \$\$...\$\$。不要自称任何产品名。"
+
+        /** 组装发给助手的消息：系统提示（含题目全文）+ 历史；图片附在第一条用户消息上。 */
+        fun chatMessages(q: Question, history: List<ChatMsg>, imagesB64: List<String>): JSONArray {
+            val ctx = buildString {
+                append("【题目信息】\n学科：${q.subject}\n")
+                append("题目：${q.text.ifBlank { "（见图片）" }}\n")
+                if (q.wrongAnswer.isNotBlank()) append("学生的错误答案：${q.wrongAnswer}\n")
+                if (q.correctAnswer.isNotBlank()) append("标准答案：${q.correctAnswer}\n")
+                if (q.note.isNotBlank()) append("学生笔记：${q.note}\n")
+                if (q.causeList.isNotEmpty()) append("学生自己标的错因：${q.causeList.joinToString("、")}\n")
+                if (q.knowledgeList.isNotEmpty()) append("知识点：${q.knowledgeList.joinToString("、")}\n")
+                if (imagesB64.isNotEmpty()) {
+                    val groups = q.imageList.sortedBy { QImage.groups.indexOf(it.group) }.take(imagesB64.size).map { QImage.label(it.group) }
+                    append("附图依次为：${groups.joinToString("、")}\n")
+                }
+            }
+            val arr = JSONArray().put(AiClient.msg("system", CHAT_SYSTEM + "\n\n" + ctx))
+            var first = true
+            for (m in history) {
+                if (m.role == "assistant") { arr.put(AiClient.msg("assistant", m.content)); continue }
+                val text = chatInstruction(m.kind).let { ins -> if (ins.isEmpty()) m.content else m.content + "\n（" + ins + "）" }
+                arr.put(AiClient.msg("user", if (first) AiClient.userContent(text, imagesB64) else text))
+                first = false
+            }
+            return arr
+        }
+
+        /** 每小时自动同步一次（需联网）；没登录时只刷新小组件。 */
+        fun scheduleHourlySync(ctx: Context) {
+            val req = PeriodicWorkRequestBuilder<SyncWorker>(1, TimeUnit.HOURS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(HOURLY_SYNC, ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+        const val HOURLY_SYNC = "sync-hourly"
+
         /** 一本笔记本到这么多来源就换下一本（上限约 300） */
         const val NB_ROTATE_AT = 280
 
@@ -727,6 +935,7 @@ class SyncWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
     override suspend fun doWork(): Result {
         val repo = (applicationContext as app.cuotiben.CuotiApp).repo
         val retry = repo.syncNow()
+        runCatching { app.cuotiben.widget.CuotiWidget.refresh(applicationContext) }
         return if (retry && runAttemptCount < 6) Result.retry() else Result.success()
     }
 }

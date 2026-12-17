@@ -38,10 +38,25 @@ data class Question(
     val lastReview: Long = 0L,
     val reps: Int = 0,
     val lapses: Int = 0,
+    // —— 0.2.0 ——
+    /** 错因（逗号分隔，取自 [ErrorCause.all]）。 */
+    @ColumnInfo(defaultValue = "''") val errorCause: String = "",
+    /** 已掌握/归档：默认不出现在列表和复习里。 */
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    /** 连续答对（良好/简单）次数，达到阈值自动归档。 */
+    @ColumnInfo(defaultValue = "0") val correctStreak: Int = 0,
+    /** 一题多图（JSON，见 [QImage]）；为空串时按旧版单图字段（hasImage/imageDriveId）理解。 */
+    @ColumnInfo(defaultValue = "''") val images: String = "",
 ) {
     val card get() = Card(state, stability, difficulty, due, lastReview, reps, lapses)
     val tagList get() = splitList(tags)
     val knowledgeList get() = splitList(knowledge)
+    val causeList get() = splitList(errorCause)
+    /** 全部图片：新版读 [images]；旧版单图 = 一张「题干」图，文件名用题目 id。 */
+    val imageList: List<QImage> get() = if (images.isNotEmpty()) QImage.decode(images)
+        else if (hasImage) listOf(QImage(id, QImage.Q, imageDriveId, imageUploaded)) else emptyList()
+    /** 封面图：优先题干图。 */
+    val coverImage: QImage? get() = imageList.let { l -> l.firstOrNull { it.group == QImage.Q } ?: l.firstOrNull() }
     val title: String get() = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: if (hasImage) "拍照题 No. $serial" else "No. $serial"
     fun withCard(c: Card) = copy(state = c.state, stability = c.stability, difficulty = c.difficulty, due = c.due, lastReview = c.lastReview, reps = c.reps, lapses = c.lapses)
 }
@@ -54,6 +69,18 @@ data class ReviewLog(
     val at: Long,
     val elapsedDays: Double,
     val intervalMs: Long,
+)
+
+/** 助手对话里的一条消息（按题目存，随题目同步）。role = user / assistant。 */
+@Entity(tableName = "chat", indices = [Index("questionId")])
+data class ChatMsg(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val questionId: String,
+    val role: String,
+    val content: String,
+    val at: Long,
+    /** 快捷芯片的种类（explain / similar / rephrase / gotit），自由输入为空。 */
+    val kind: String = "",
 )
 
 @Dao
@@ -85,7 +112,7 @@ interface QDao {
     @Query("SELECT COUNT(*) FROM questions WHERE dirty = 1")
     fun observeDirty(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM questions WHERE deleted = 0 AND due <= :t")
+    @Query("SELECT COUNT(*) FROM questions WHERE deleted = 0 AND archived = 0 AND due <= :t")
     suspend fun dueCount(t: Long): Int
 
     @Query("SELECT COALESCE(MAX(serial), 0) FROM questions")
@@ -116,9 +143,25 @@ interface QDao {
     suspend fun replaceWithLogs(q: Question, logs: List<ReviewLog>) {
         upsert(q); deleteLogsFor(q.id); insertLogs(logs)
     }
+
+    // —— 助手对话 ——
+    @Query("SELECT * FROM chat WHERE questionId = :id ORDER BY at, id")
+    fun observeChat(id: String): Flow<List<ChatMsg>>
+
+    @Query("SELECT * FROM chat WHERE questionId = :id ORDER BY at, id")
+    suspend fun chatFor(id: String): List<ChatMsg>
+
+    @Insert suspend fun insertChat(m: ChatMsg): Long
+    @Insert suspend fun insertChats(m: List<ChatMsg>)
+
+    @Query("DELETE FROM chat WHERE questionId = :id")
+    suspend fun deleteChatFor(id: String)
+
+    @Transaction
+    suspend fun replaceChat(id: String, msgs: List<ChatMsg>) { deleteChatFor(id); insertChats(msgs) }
 }
 
-@Database(entities = [Question::class, ReviewLog::class], version = 2, exportSchema = false)
+@Database(entities = [Question::class, ReviewLog::class, ChatMsg::class], version = 3, exportSchema = false)
 abstract class Db : RoomDatabase() {
     abstract fun dao(): QDao
 
@@ -127,6 +170,18 @@ abstract class Db : RoomDatabase() {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE questions ADD COLUMN subjectId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** 0.2.0：错因、归档、连续答对、一题多图（旧单图字段保留，读时兼容）；助手对话表。 */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE questions ADD COLUMN errorCause TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE questions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE questions ADD COLUMN correctStreak INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE questions ADD COLUMN images TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `chat` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `questionId` TEXT NOT NULL, `role` TEXT NOT NULL, `content` TEXT NOT NULL, `at` INTEGER NOT NULL, `kind` TEXT NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chat_questionId` ON `chat` (`questionId`)")
             }
         }
     }

@@ -49,9 +49,10 @@ fun ExportScreen(preset: List<String>?) {
         busy = true; error = null
         scope.launch {
             val r = runCatching {
-                chosen.filter { it.hasImage }.forEach { repo.loadThumb(it) } // 缺缩略图的先从云端取回
+                // 每题所有图片（本地没有的从云端取回）
+                val pics = chosen.filter { it.imageList.isNotEmpty() }.associate { it.id to repo.imageBytes(it) }
                 withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openOutputStream(uri)!!.use { PdfExporter.write(it, chosen, answers, repo.images, title) }
+                    ctx.contentResolver.openOutputStream(uri)!!.use { PdfExporter.write(it, chosen, answers, repo.images, title, imagesOf = { q -> pics[q.id] ?: emptyList() }) }
                 }
             }
             busy = false

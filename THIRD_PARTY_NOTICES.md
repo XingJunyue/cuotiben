@@ -22,3 +22,16 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 ## Libraries
 AndroidX (Compose, Room, WorkManager, Browser, Security, ExifInterface) and OkHttp — Apache License 2.0.
 Google Play services Auth — Android Software Development Kit License.
+
+## KaTeX 0.16.11
+`app/src/main/assets/rich/katex.min.js`, `katex.min.css`, `fonts/*.woff2` — https://github.com/KaTeX/KaTeX
+
+MIT License — Copyright (c) 2013-2020 Khan Academy and other contributors (full text as above).
+
+## marked 12.0.2
+`app/src/main/assets/rich/marked.min.js` — https://github.com/markedjs/marked
+
+MIT License — Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/); Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/) (full text as above).
+
+## Google ML Kit Text Recognition (Chinese, bundled)
+`com.google.mlkit:text-recognition-chinese` — distributed under the ML Kit Terms of Service (https://developers.google.com/ml-kit/terms).

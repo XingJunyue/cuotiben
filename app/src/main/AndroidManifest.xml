@@ -31,7 +31,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 分享目标：把助手回答的文字分享到「错题本」，挂到最近一次「问助手」的那道题上 -->
+        <!-- 分享目标：文字（助手回答）挂到最近一次「问助手」的那道题上；图片（单张/多张截图）进录题流程 -->
         <activity
             android:name=".ShareActivity"
             android:exported="true"
@@ -43,7 +43,30 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
+
+        <!-- 桌面小组件：今天到期题数 + 最近一场考试倒计时，点开进复习 -->
+        <receiver
+            android:name=".widget.CuotiWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -77,8 +77,9 @@ fun MeScreen() {
                             },
                             Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary,
                         )
+                        HText("改动随时同步，另外每小时自动同步一次", Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
                     }
-                    if (p.syncing) LoadingDots() else RoundKey(Glyph.Sync, "立即同步") { repo.requestSync(); nav.say("开始同步") }
+                    if (p.syncing) LoadingDots() else RoundKey(Glyph.Sync, "立即同步", label = "立即同步") { repo.requestSync(); nav.say("开始同步") }
                 }
                 if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); ErrorLine(p.syncError) { repo.requestSync() } }
                 TextLink("退出登录", Modifier.align(Alignment.Start)) { nav.signOut() }
@@ -112,8 +113,16 @@ fun MeScreen() {
             }
 
             // —— 考前模式 ——
-            SectionHead("考前模式", if (p.examEnabled) "进行中" else null)
-            SettingRow(if (p.examEnabled) p.examName.ifBlank { "考前冲刺" } else "设定一场考试", if (p.examEnabled) "距考试 " + daysUntil(p.examDate) + " 天" else "按考试日期排每日复习") { nav.push(Route.Exam) }
+            val upcoming = app.cuotiben.data.Analysis.upcomingExams(repo.exams, System.currentTimeMillis())
+            SectionHead("考前模式", if (upcoming.isEmpty()) null else "${upcoming.size} 场")
+            val next = upcoming.firstOrNull()
+            SettingRow(next?.name?.ifBlank { "考试" } ?: "添加考试", if (next != null) "最近一场还有 " + daysUntil(next.date) + " 天" else "按考试日期排每日复习，可以加好几场") { nav.push(Route.Exam) }
+
+            // —— 已掌握 ——
+            SectionHead("已掌握", if (p.archiveAfter == 0) "不自动归档" else "连续答对 ${p.archiveAfter} 次归档")
+            HText("归档的题不出现在列表和复习里，可在筛选里找回。", Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
+            val opts = listOf(0 to "不自动", 2 to "2 次", 3 to "3 次", 4 to "4 次", 5 to "5 次")
+            ChipRow(opts.map { it.second }, setOf(opts.firstOrNull { it.first == p.archiveAfter }?.second ?: "${p.archiveAfter} 次")) { l -> p.archiveAfter = opts.first { it.second == l }.first }
 
             // —— 导出与备份 ——
             SectionHead("导出与备份")
@@ -141,12 +150,12 @@ fun MeScreen() {
 
             // —— 自定义讲解 ——
             SectionHead("自定义讲解", if (p.aiConfigured) "已配置" else "未配置")
-            HText("填写任意 OpenAI 兼容接口后，题目里会出现「讲解」「举一反三」，并能自动归类科目、识别知识点。", Type.aside, color = c.secondary)
+            HText("填写任意 OpenAI 兼容接口后，题目里的「对话」能一步步讲题、随时追问，还能自动归类科目、识别知识点。", Type.aside, color = c.secondary)
             LineField("接口地址", p.aiBaseUrl, { p.aiBaseUrl = it }, placeholder = "https://api.example.com/v1", singleLine = true, keyboard = KeyboardType.Uri, style = Type.rowTitle)
             LineField("API Key", keyDraft, { keyDraft = it; p.setAiKey(it) }, placeholder = if (p.aiKeySet) "已加密保存（输入可替换）" else "sk-…", singleLine = true, password = true, style = Type.rowTitle)
             LineField("模型", p.aiModel, { p.aiModel = it }, placeholder = "例如 gpt-4o-mini", singleLine = true, style = Type.rowTitle)
             if (p.aiConfigured) {
-                Toggle("讲解时附上题图", "模型需支持看图", p.aiVision) { p.aiVision = it }
+                Toggle("对话时附上题图", "模型需支持看图；不支持时自动只发文字", p.aiVision) { p.aiVision = it }
                 Toggle("新题保存后自动归类科目", "没手动挑科目时，AI 归到最合适的一门（最多等 8 秒，不影响保存）", p.aiAutoSubject) { p.aiAutoSubject = it }
                 Toggle("保存时自动识别知识点", "知识点留空时才会识别", p.aiAutoTag) { p.aiAutoTag = it }
                 if (p.aiKeySet) TextLink("清除密钥", Modifier.align(Alignment.Start), color = c.error) { p.setAiKey(""); keyDraft = "" }
@@ -156,7 +165,7 @@ fun MeScreen() {
             SectionHead("外观")
             Toggle("深色跟随系统", "默认始终浅色", p.darkFollowSystem) { p.darkFollowSystem = it }
             SectionHead("关于", "版本 ${BuildConfig.VERSION_NAME}")
-            SettingRow("开源许可", "FSRS 调度算法等") { showLicense = true }
+            SettingRow("开源许可", "FSRS、KaTeX、marked 等") { showLicense = true }
             Spacer(Modifier.height(Space.s26))
         }
     }
@@ -166,7 +175,10 @@ fun MeScreen() {
         title = { HText("开源许可", Type.section) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                HText("FSRS（Free Spaced Repetition Scheduler）\n算法与默认参数来自 open-spaced-repetition，MIT 许可。\nCopyright (c) open-spaced-repetition contributors\n\n" + MIT_TEXT, Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
+                HText("FSRS（Free Spaced Repetition Scheduler）\n算法与默认参数来自 open-spaced-repetition，MIT 许可。\nCopyright (c) open-spaced-repetition contributors\n\n" +
+                    "KaTeX 0.16（公式渲染）\nCopyright (c) 2013-2020 Khan Academy and other contributors，MIT 许可。\n\n" +
+                    "marked 12（Markdown 渲染）\nCopyright (c) 2018+ MarkedJS；Copyright (c) 2011-2018 Christopher Jeffrey，MIT 许可。\n\n" +
+                    "文字识别使用 Google ML Kit（按其服务条款随应用分发）。\n\n" + MIT_TEXT, Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
             }
         },
         confirmButton = { TextLink("好") { showLicense = false } },

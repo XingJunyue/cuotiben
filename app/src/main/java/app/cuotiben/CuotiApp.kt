@@ -49,6 +49,7 @@ class CuotiApp : Application(), Configuration.Provider {
         }
         step("每日提醒") { if (_repo != null) Reminder.scheduleOrThrow(this) }
         step("笔记本每日上传") { Repo.scheduleNotebook(this) }
+        step("每小时自动同步") { Repo.scheduleHourlySync(this) }
     }
 }
 
@@ -82,9 +83,9 @@ class ReminderWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p
         if (!repo.prefs.reminderEnabled) return Result.success()
         val now = System.currentTimeMillis()
         val due = repo.dao.dueCount(Analysis.startOfDay(now) + Fsrs.DAY)
-        val plan = Analysis.examPlan(repo.prefs, repo.dao.all(), repo.dao.allLogs(), now)
+        val plan = Analysis.examPlan(repo.exams, repo.dao.all().filter { !it.archived }, repo.dao.allLogs(), now)
         val text = when {
-            plan != null && !plan.passed -> "距考试还有 ${plan.daysLeft} 天，今天目标 ${plan.target} 题"
+            plan != null -> "${plan.exam.name.ifBlank { "考试" }}" + (if (plan.daysLeft == 0) "就在今天" else "还有 ${plan.daysLeft} 天") + "，今天目标 ${plan.target} 题"
             due > 0 -> "今天有 $due 道错题到期，花几分钟过一遍吧"
             else -> return Result.success()
         }

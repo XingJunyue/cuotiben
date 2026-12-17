@@ -130,7 +130,24 @@ class Prefs(ctx: Context) {
     private val _examName = S("examName", "")
     var examName: String get() = _examName.v; set(x) = _examName.set(x)
 
+    // —— 0.2.0：多场考试（JSON 列表，见 [Exam]）——
+    private val _exams = S("exams", "")
+    var examsJson: String get() = _exams.v; set(x) = _exams.set(x)
+    val exams: List<Exam> get() = Exam.decode(examsJson)
+    private val _examsMigrated = B("examsMigrated", false)
+
+    // —— 0.2.0：连续答对几次自动归档（0 = 不自动归档）——
+    private val _archiveAfter = L("archiveAfter", 3L)
+    var archiveAfter: Int get() = _archiveAfter.v.toInt(); set(x) = _archiveAfter.set(x.coerceIn(0, 20).toLong())
+
     init {
+        // 0.1.x 只有一场考试（examDate/examName/examSubjects）→ 迁移成考试列表里的一场
+        if (!_examsMigrated.v) {
+            if (examsJson.isEmpty() && examEnabled && examDate > 0L) {
+                examsJson = Exam.encode(listOf(Exam("legacy", examName.ifBlank { "考试" }, examDate, examSubjects, examStart)))
+            }
+            _examsMigrated.set(true)
+        }
         // 旧版本的默认账号：未登录时迁移到新默认账号（已登录的不动）
         if (account == OLD_DEFAULT_ACCOUNT && !signedIn) account = DEFAULT_ACCOUNT
         // notebooklm.google.com 已 301 到 notebook.google.com

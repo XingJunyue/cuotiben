@@ -18,7 +18,7 @@ import app.cuotiben.ui.theme.LocalHatch
 import app.cuotiben.ui.theme.Size
 
 /** 本应用唯一的图标族：24 格网的圆头墨线字形，统一 1.5dp 线宽。 */
-enum class Glyph { Add, Back, Close, More, Camera, Image, Export, Import, Sync, Trash, Edit, Ask, Spark, Clock, Check, Book, Cards, Calendar, Person, Chevron, Flag, Copy, Tag, Flame, Left, Right, Up, Down }
+enum class Glyph { Add, Back, Close, More, Camera, Image, Export, Import, Sync, Trash, Edit, Ask, Spark, Clock, Check, Book, Cards, Calendar, Person, Chevron, Flag, Copy, Tag, Flame, Left, Right, Up, Down, Search, Filter, Rotate, Send, Crop }
 
 @Composable
 fun GlyphIcon(g: Glyph, modifier: Modifier = Modifier, tint: Color = LocalHatch.current.ink, size: Dp = Size.glyph) {
@@ -66,6 +66,14 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color, sw: Float) {
         Glyph.Flag -> { line(6f, 3.5f, 6f, 21f); path { m(6f, 4.5f); q(9f, 2.5f, 12f, 4.5f); q(15f, 6.5f, 18.5f, 4.5f); l(18.5f, 13f); q(15f, 15f, 12f, 13f); q(9f, 11f, 6f, 13f) } }
         Glyph.Copy -> { rr(8f, 8f, 12f, 12f, 2f); path { m(16f, 8f); l(16f, 5.5f); q(16f, 4f, 14.5f, 4f); l(5.5f, 4f); q(4f, 4f, 4f, 5.5f); l(4f, 14.5f); q(4f, 16f, 5.5f, 16f); l(8f, 16f) } }
         Glyph.Tag -> { path { m(4f, 4f); l(12f, 4f); l(20f, 12f); l(12f, 20f); l(4f, 12f); close() }; drawCircle(c, 1.5f * u, p(8.5f, 8.5f)) }
+        Glyph.Search -> { circle(10.5f, 10.5f, 6f); line(15f, 15f, 20f, 20f) }
+        Glyph.Filter -> { line(4f, 7f, 20f, 7f); line(7f, 12f, 17f, 12f); line(10f, 17f, 14f, 17f) }
+        Glyph.Rotate -> {
+            drawArc(c, -90f, 270f, false, p(5f, 6f), GSize(13f * u, 13f * u), style = st)
+            path { m(9.5f, 3.5f); l(11.6f, 6.5f); l(8.4f, 8.4f) }
+        }
+        Glyph.Send -> { path { m(4f, 11.5f); l(20f, 4f); l(13.5f, 20f); l(11f, 13.5f); close() }; line(11f, 13.5f, 20f, 4f) }
+        Glyph.Crop -> { path { m(7f, 3f); l(7f, 17f); l(21f, 17f) }; path { m(3f, 7f); l(17f, 7f); l(17f, 21f) } }
         Glyph.Flame -> path { m(12f, 21f); q(5f, 19f, 6f, 13f); q(7f, 9f, 10f, 7f); q(10f, 11f, 12.5f, 11.5f); q(11.5f, 6f, 15f, 3f); q(15f, 8f, 17.5f, 11f); q(20f, 15f, 17f, 18.5f); q(15f, 21f, 12f, 21f); close() }
     }
 }
