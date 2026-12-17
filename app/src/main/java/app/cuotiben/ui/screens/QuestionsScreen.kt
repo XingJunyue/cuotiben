@@ -94,7 +94,7 @@ private fun ShelfView(list: List<Question>, logs: List<ReviewLog>, books: List<S
         else SelectionHeader(selected)
         if (list.isEmpty()) { EmptyNotebook(null) } else {
             SearchBar(qf.query, "搜全部科目的题目、答案、笔记", { qf = qf.copy(query = it) }, filterCount = qf.sheetCount) { sheet = true }
-            // 6 列：本子占 3 列（一行两本），搜索结果的图版占 2 列（一行三块）
+            // 6 列：本子和搜索结果的图版都占 2 列（一行三本 / 三块），一屏能看到整排书架
             LazyVerticalGrid(
                 GridCells.Fixed(6), Modifier.fillMaxSize(), state = grid,
                 contentPadding = PaddingValues(start = Space.margin, end = Space.margin, bottom = Size.fab + Space.s26 * 2),
@@ -113,7 +113,7 @@ private fun ShelfView(list: List<Question>, logs: List<ReviewLog>, books: List<S
                     item(key = "shelf-head", span = { GridItemSpan(6) }) {
                         SectionHead("我的错题本", "${books.size} 本 · ${active.size} 题")
                     }
-                    items(books, key = { "book:" + it.key }, span = { GridItemSpan(3) }) { b ->
+                    items(books, key = { "book:" + it.key }, span = { GridItemSpan(2) }) { b ->
                         BookCover(b) { nav.book = b.key }
                     }
                 } else {
@@ -155,14 +155,14 @@ private fun BookCover(b: Shelf.Book, onClick: () -> Unit) {
             Box(Modifier.fillMaxHeight().width(Space.s14).clip(RoundedCornerShape(topStart = Size.rHeroPlate, bottomStart = Size.rHeroPlate)).background(LightHatch.warmInk.copy(alpha = 0.22f)))
             Box(Modifier.padding(start = Space.s14).fillMaxHeight().width(Size.hairline).background(LightHatch.ink.copy(alpha = 0.35f)))
             // 题数标签：贴纸白、微微歪着
-            Sticker(Modifier.align(Alignment.TopCenter).padding(top = Space.s20, start = Space.s14).widthIn(min = Size.gridPlateW * 0.6f), tilt = -2.5f, radius = Size.rNote, pad = Space.s10) {
+            Sticker(Modifier.align(Alignment.TopCenter).padding(top = Space.s12, start = Space.s14).widthIn(min = Size.gridPlateW * 0.5f), tilt = -2.5f, radius = Size.rNote, pad = Space.s7) {
                 HText(if (b.active == 0 && b.archived == 0) "空" else "${b.active}", Type.figure, modifier = Modifier.align(Alignment.CenterHorizontally), color = LightHatch.ink)
-                HText(if (b.active == 0 && b.archived == 0) "还没有题" else "道在学", Type.capsSmall, color = LightHatch.secondary, modifier = Modifier.align(Alignment.CenterHorizontally))
+                HText(if (b.active == 0 && b.archived == 0) "还没题" else "道在学", Type.capsSmall, color = LightHatch.secondary, modifier = Modifier.align(Alignment.CenterHorizontally))
             }
             if (b.due > 0) Box(Modifier.align(Alignment.TopEnd).padding(Space.s10)) { CheckMarker(Mark.Due, size = Size.statusDot * 2) }
         }
         Spacer(Modifier.height(Space.s10))
-        HText(b.key, Type.rowTitle, maxLines = 1)
+        HText(b.key, Type.itemTitle, maxLines = 1)
         Spacer(Modifier.height(Space.xs))
         val line = buildList {
             if (b.due > 0) add("${b.due} 题要复习")
