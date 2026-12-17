@@ -90,6 +90,10 @@ fun MeScreen() {
                 PrimaryButton("登录 Google 账号") { nav.signIn() }
             }
 
+            // —— 科目 ——
+            SectionHead("科目", "${repo.subjects.size} 门")
+            SettingRow("科目管理", repo.subjects.take(4).joinToString("、") { it.name }.ifEmpty { "添加、改名、排序、删除" } + if (repo.subjects.size > 4) "…" else "") { nav.push(Route.Subjects) }
+
             // —— 缓存 ——
             SectionHead("本地缓存", "上限 50 MB")
             FigureStrip(listOf(fmtSize(cacheBytes) to "缩略图缓存", fmtSize(pendingBytes) to "待上传原图", "$dirty" to "待同步题"))
@@ -137,12 +141,13 @@ fun MeScreen() {
 
             // —— 自定义讲解 ——
             SectionHead("自定义讲解", if (p.aiConfigured) "已配置" else "未配置")
-            HText("填写任意 OpenAI 兼容接口后，题目里会出现「讲解」「举一反三」和自动识别知识点。", Type.aside, color = c.secondary)
+            HText("填写任意 OpenAI 兼容接口后，题目里会出现「讲解」「举一反三」，并能自动归类科目、识别知识点。", Type.aside, color = c.secondary)
             LineField("接口地址", p.aiBaseUrl, { p.aiBaseUrl = it }, placeholder = "https://api.example.com/v1", singleLine = true, keyboard = KeyboardType.Uri, style = Type.rowTitle)
             LineField("API Key", keyDraft, { keyDraft = it; p.setAiKey(it) }, placeholder = if (p.aiKeySet) "已加密保存（输入可替换）" else "sk-…", singleLine = true, password = true, style = Type.rowTitle)
             LineField("模型", p.aiModel, { p.aiModel = it }, placeholder = "例如 gpt-4o-mini", singleLine = true, style = Type.rowTitle)
             if (p.aiConfigured) {
                 Toggle("讲解时附上题图", "模型需支持看图", p.aiVision) { p.aiVision = it }
+                Toggle("新题保存后自动归类科目", "没手动挑科目时，AI 归到最合适的一门（最多等 8 秒，不影响保存）", p.aiAutoSubject) { p.aiAutoSubject = it }
                 Toggle("保存时自动识别知识点", "知识点留空时才会识别", p.aiAutoTag) { p.aiAutoTag = it }
                 if (p.aiKeySet) TextLink("清除密钥", Modifier.align(Alignment.Start), color = c.error) { p.setAiKey(""); keyDraft = "" }
             }

@@ -36,6 +36,7 @@ sealed interface Route {
     data class Review(val mode: ReviewMode) : Route
     data class Export(val ids: List<String>?) : Route
     data object Exam : Route
+    data object Subjects : Route
 }
 
 /** 极简导航：底部四栏 + 一摞全屏页面。 */

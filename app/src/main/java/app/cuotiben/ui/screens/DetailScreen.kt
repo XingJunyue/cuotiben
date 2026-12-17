@@ -101,6 +101,34 @@ fun DetailScreen(id: String) {
                     if (q.due < eod) StatusPill(if (q.due <= now) "现在到期" else "今天到期")
                 }
             }
+            val aiNote = repo.aiNotes[q.id]
+            if (aiNote != null) {
+                val hit = aiNote.sug.subject?.let { repo.subjectByName(it) }
+                val prev = aiNote.fromId?.let { repo.subjectById(it) }
+                val ns = aiNote.sug.newSubject?.takeIf { repo.subjectByName(it) == null }
+                Spacer(Modifier.height(Space.s10))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hit != null) {
+                        SuggestChip(if (q.subjectId == hit.id) "AI 建议：${hit.name} ✓" else "AI 建议：${hit.name}", active = q.subjectId != hit.id) {
+                            scope.launch { repo.setQuestionSubject(q.id, hit) }
+                        }
+                        Spacer(Modifier.width(Space.s10))
+                    }
+                    if (ns != null) {
+                        SuggestChip("新建科目 $ns") {
+                            val s = repo.addSubject(ns)
+                            if (s != null) scope.launch { repo.setQuestionSubject(q.id, s); repo.aiNotes.remove(q.id); nav.say("已新建「${s.name}」并归进去") }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hit != null && prev != null && prev.id != hit.id && q.subjectId == hit.id) {
+                        TextLink("改回「${prev.name}」") { scope.launch { repo.setQuestionSubject(q.id, prev); repo.aiNotes.remove(q.id) } }
+                        Spacer(Modifier.width(Space.s16))
+                    }
+                    TextLink("知道了") { repo.aiNotes.remove(q.id) }
+                }
+            }
             Spacer(Modifier.height(Space.s20))
             FigureStrip(listOf("${q.reps}" to "复习次数", "${q.lapses}" to "遗忘次数", (if (q.reps == 0) "—" else "%.1f".format(q.difficulty)) to "难度"))
             Spacer(Modifier.height(Space.s14))

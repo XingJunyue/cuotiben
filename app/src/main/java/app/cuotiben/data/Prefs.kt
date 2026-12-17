@@ -74,9 +74,20 @@ class Prefs(ctx: Context) {
     var gcpProject: String get() = _gcp.v; set(x) = _gcp.set(x.trim())
     private val _nbUrl = S("nbUrl", DEFAULT_NB_URL)
     var notebookUrlTemplate: String get() = _nbUrl.v; set(x) = _nbUrl.set(x.trim())
-    private val _nbMap = S("nbMap", "{}") // 学科 → 当前（最新）笔记本 name
+    // —— 科目（用户自管；id 不变，名字可改）——
+    private val _subjects = S("subjects", "") // JSON [{id,name}]；空串 = 还没初始化
+    var subjectsJson: String get() = _subjects.v; set(x) = _subjects.set(x)
+    val subjects: List<Subject> get() = Subjects.decode(subjectsJson)
+    private val _subjectsSetup = B("subjectsSetup", false) // 全新安装的一次性课程勾选已完成
+    var subjectsSetupDone: Boolean get() = _subjectsSetup.v; set(x) = _subjectsSetup.set(x)
+    private val _lastSubject = S("lastSubject", "")
+    var lastSubjectId: String get() = _lastSubject.v; set(x) = _lastSubject.set(x)
+    private val _nbById = B("nbById", false) // 笔记本映射已从「学科名」迁到「科目 id」
+    var notebookKeyedById: Boolean get() = _nbById.v; set(x) = _nbById.set(x)
+
+    private val _nbMap = S("nbMap", "{}") // 科目 id → 当前（最新）笔记本 name
     var notebookMap: String get() = _nbMap.v; set(x) = _nbMap.set(x)
-    private val _nbMeta = S("nbMeta", "{}") // 学科 → {idx, count}：第几本、已有来源数
+    private val _nbMeta = S("nbMeta", "{}") // 科目 id → {idx, count}：第几本、已有来源数
     var notebookMeta: String get() = _nbMeta.v; set(x) = _nbMeta.set(x)
     private val _nbError = S("nbError", "")
     var notebookError: String get() = _nbError.v; set(x) = _nbError.set(x)
@@ -96,6 +107,8 @@ class Prefs(ctx: Context) {
     var aiModel: String get() = _aiModel.v; set(x) = _aiModel.set(x.trim())
     private val _aiVision = B("aiVision", true)
     var aiVision: Boolean get() = _aiVision.v; set(x) = _aiVision.set(x)
+    private val _aiAutoSubject = B("aiAutoSubject", true)
+    var aiAutoSubject: Boolean get() = _aiAutoSubject.v; set(x) = _aiAutoSubject.set(x)
     private val _aiAutoTag = B("aiAutoTag", true)
     var aiAutoTag: Boolean get() = _aiAutoTag.v; set(x) = _aiAutoTag.set(x)
     private var _aiKeySet by mutableStateOf(runCatching { secure.getString("aiKey", null) }.getOrNull()?.isNotEmpty() == true)

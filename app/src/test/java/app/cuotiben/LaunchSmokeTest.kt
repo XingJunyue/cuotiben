@@ -42,8 +42,21 @@ class LaunchSmokeTest {
         assertTrue(app.repoReady)
         assertEquals(Prefs.DEFAULT_ACCOUNT, app.repo.prefs.account)
         assertEquals("cuotiben-518008", app.repo.prefs.gcpProject)
-        app.repo.prefs.notebookMap = "{\"数学\":\"notebooks/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab\"}"
-        assertEquals("https://notebook.google.com/notebook/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab", app.repo.notebookUrl("数学"))
+        // 全新安装：先出一次性课程勾选（盖在主界面上，主界面照常组合）
+        compose.waitUntil(5000) { app.repo.subjectsInitDone }
+        compose.waitForIdle()
+        assertTrue("应先显示课程勾选", app.repo.subjectsNeedSetup)
+        assertTrue("课程勾选没出来", compose.onAllNodesWithText("这学期有哪些课？", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue("底栏没出来", compose.onAllNodesWithText("我的", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        cycleTabs("setup")
+        compose.runOnIdle { app.repo.completeSubjectSetup(listOf("高等数学", "线性代数", "其他")) }
+        compose.waitForIdle()
+        assertFalse(app.repo.subjectsNeedSetup)
+        assertTrue("勾选后应消失", compose.onAllNodesWithText("这学期有哪些课？", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        // 笔记本按科目 id 映射
+        val sid = app.repo.subjectByName("高等数学")!!.id
+        app.repo.prefs.notebookMap = "{\"$sid\":\"notebooks/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab\"}"
+        assertEquals("https://notebook.google.com/notebook/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab", app.repo.notebookUrl(sid))
         app.repo.prefs.notebookMap = "{}"
         compose.waitForIdle()
         assertTrue("底栏没出来", compose.onAllNodesWithText("我的", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
@@ -51,7 +64,7 @@ class LaunchSmokeTest {
         cycleTabs("empty")
 
         runBlocking {
-            val ids = listOf("数学", "物理", "英语").mapIndexed { i, s ->
+            val ids = listOf("高等数学", "大学物理", "线性代数").mapIndexed { i, s ->
                 app.repo.save(Draft(subject = s, text = "题目 $i：已知 x + $i = 3，求 x", wrongAnswer = "x = $i", correctAnswer = "x = ${3 - i}", tags = "方程", knowledge = "一元一次方程")).id
             }
             app.repo.review(ids[0], Rating.Again)
@@ -59,6 +72,17 @@ class LaunchSmokeTest {
         }
         compose.waitForIdle()
         cycleTabs("data")
+        // 科目管理页 + 编辑页（科目页签）也组合一遍
+        compose.runOnIdle { app.repo.prefs.aiBaseUrl = "https://ai.invalid/v1"; app.repo.prefs.aiModel = "m"; app.repo.prefs.setAiKey("k") }
+        for (r in listOf(app.cuotiben.ui.Route.Subjects, app.cuotiben.ui.Route.Edit(null))) {
+            compose.activityRule.scenario.onActivity { it.nav.push(r) }
+            compose.waitForIdle()
+            compose.onRoot().assertExists()
+            println("SMOKE route $r composed OK")
+            compose.activityRule.scenario.onActivity { it.nav.pop() }
+            compose.waitForIdle()
+        }
+        assertTrue("科目管理里应有新科目", app.repo.subjects.map { it.name }.containsAll(listOf("高等数学", "大学物理", "线性代数")))
         Thread.sleep(500); compose.waitForIdle()
         val crash = CrashGuard.pending(app)
         if (crash != null) println("SMOKE background crash recorded:\n$crash")

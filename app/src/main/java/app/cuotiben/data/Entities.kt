@@ -8,7 +8,9 @@ import kotlinx.coroutines.flow.Flow
 data class Question(
     @PrimaryKey val id: String,
     val serial: Int,
+    /** 显示用的科目名（冗余存一份，改名时批量更新）；归属以 [subjectId] 为准。 */
     val subject: String,
+    @ColumnInfo(defaultValue = "''") val subjectId: String = "",
     val text: String = "",
     val hasImage: Boolean = false,
     val imageDriveId: String? = null,
@@ -89,6 +91,9 @@ interface QDao {
     @Query("SELECT COALESCE(MAX(serial), 0) FROM questions")
     suspend fun maxSerial(): Int
 
+    @Query("SELECT * FROM questions WHERE deleted = 0 AND subjectId = :sid")
+    suspend fun bySubject(sid: String): List<Question>
+
     @Upsert suspend fun upsert(q: Question)
     @Upsert suspend fun upsertAll(q: List<Question>)
 
@@ -113,7 +118,16 @@ interface QDao {
     }
 }
 
-@Database(entities = [Question::class, ReviewLog::class], version = 1, exportSchema = false)
+@Database(entities = [Question::class, ReviewLog::class], version = 2, exportSchema = false)
 abstract class Db : RoomDatabase() {
     abstract fun dao(): QDao
+
+    companion object {
+        /** 0.1.4：题目按科目 id 归属（改名不丢笔记本）。 */
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE questions ADD COLUMN subjectId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+    }
 }

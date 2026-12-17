@@ -194,6 +194,8 @@ class MainActivity : ComponentActivity() {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("错题本", text))
         }
 
+        LaunchedEffect(Unit) { repo.notices.collect { nav.say(it) } }
+
         BackHandler(enabled = nav.stack.isNotEmpty()) { nav.pop() }
         BackHandler(enabled = nav.stack.isEmpty() && nav.tab != 0) { nav.tab = 0 }
 
@@ -228,9 +230,12 @@ class MainActivity : ComponentActivity() {
                         is Route.Review -> ReviewSession(r.mode)
                         is Route.Export -> ExportScreen(r.ids)
                         Route.Exam -> ExamScreen()
+                        Route.Subjects -> SubjectsScreen()
                     }
                 }
             }
+            // 全新安装：一次性勾选这学期的课程（盖在主界面上，主界面照常组合）
+            if (repo.subjectsNeedSetup) SubjectSetupOverlay()
             FlashHost(nav, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = Size.tabBar + Space.s16))
         }
     }

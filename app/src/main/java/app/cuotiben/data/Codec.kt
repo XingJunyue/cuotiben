@@ -8,7 +8,7 @@ object Codec {
     const val VERSION = 1
 
     fun toJson(q: Question, logs: List<ReviewLog>): JSONObject = JSONObject()
-        .put("v", VERSION).put("id", q.id).put("serial", q.serial).put("subject", q.subject)
+        .put("v", VERSION).put("id", q.id).put("serial", q.serial).put("subject", q.subject).put("subjectId", q.subjectId)
         .put("text", q.text).put("hasImage", q.hasImage).put("imageDriveId", q.imageDriveId ?: JSONObject.NULL)
         .put("wrongAnswer", q.wrongAnswer).put("correctAnswer", q.correctAnswer).put("note", q.note)
         .put("tags", q.tags).put("knowledge", q.knowledge).put("assistant", q.assistant).put("similar", q.similar)
@@ -23,7 +23,7 @@ object Codec {
         val f = o.optJSONObject("fsrs") ?: JSONObject()
         fun str(k: String) = if (o.isNull(k)) null else o.optString(k)
         val q = Question(
-            id = id, serial = o.optInt("serial", existing?.serial ?: 0), subject = o.optString("subject", "其他"),
+            id = id, serial = o.optInt("serial", existing?.serial ?: 0), subject = o.optString("subject", "其他"), subjectId = o.optString("subjectId", existing?.subjectId ?: ""),
             text = o.optString("text"), hasImage = o.optBoolean("hasImage"), imageDriveId = str("imageDriveId"),
             imageUploaded = str("imageDriveId") != null,
             wrongAnswer = o.optString("wrongAnswer"), correctAnswer = o.optString("correctAnswer"), note = o.optString("note"),

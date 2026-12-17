@@ -46,8 +46,10 @@ class AiClient(private val baseUrl: String, private val key: String, private val
         }
     }.flowOn(Dispatchers.IO)
 
-    suspend fun complete(system: String, user: String, imageB64: String? = null): String = withContext(Dispatchers.IO) {
-        Http.client.newCall(req(body(system, user, imageB64, false))).execute().use { r ->
+    /** [timeoutMs] 不为空时整次请求（连接 + 上传 + 等回答）最多这么久，超时抛 IOException。 */
+    suspend fun complete(system: String, user: String, imageB64: String? = null, timeoutMs: Long? = null): String = withContext(Dispatchers.IO) {
+        val client = if (timeoutMs == null) Http.client else Http.client.newBuilder().callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        client.newCall(req(body(system, user, imageB64, false))).execute().use { r ->
             val s = r.body?.string() ?: ""
             if (!r.isSuccessful) throw HttpError(r.code, s.take(400))
             JSONObject(s).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")

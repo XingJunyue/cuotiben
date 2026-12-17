@@ -13,7 +13,7 @@ android {
         // versionCode 单调递增（CI 运行号，至少 3，保证能覆盖安装 0.1.2）；versionName 见 gradle.properties
         val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "3").toInt()
         versionCode = maxOf(run, 3)
-        versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.3")
+        versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.4")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     // v1：固定的调试签名（仓库内 signing/debug.keystore，非机密），保证每次 CI 包签名一致、

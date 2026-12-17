@@ -28,7 +28,8 @@ fun QuestionsScreen() {
 
     val list = qs
     if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }; return }
-    val subjects = remember(list) { list.map { it.subject }.distinct() }
+    val order = repo.subjects.map { it.name }
+    val subjects = remember(list, order) { list.map { it.subject }.distinct().sortedBy { n -> order.indexOf(n).let { if (it < 0) Int.MAX_VALUE else it } } }
     val tabs = listOf("全部") + subjects
     val f = filter.coerceIn(0, tabs.lastIndex)
     val shown = if (f == 0) list else list.filter { it.subject == tabs[f] }

@@ -38,7 +38,7 @@ import app.cuotiben.ui.theme.*
 @Composable
 fun plateColor(subject: String): Color {
     val c = LocalHatch.current
-    val i = Subjects.plateIndex(subject)
+    val i = Subjects.plateIndex(subject, c.plates.size + 1)
     return if (i >= c.plates.size) c.plateDark else c.plates[i]
 }
 
@@ -47,7 +47,7 @@ fun plateColor(subject: String): Color {
 fun Plate(subject: String, serial: Int?, modifier: Modifier = Modifier, thumb: ImageBitmap? = null, small: Boolean = false, radius: Dp = Size.rPlate) {
     val c = LocalHatch.current
     val ground = plateColor(subject)
-    val dark = Subjects.plateIndex(subject) >= c.plates.size
+    val dark = Subjects.plateIndex(subject, c.plates.size + 1) >= c.plates.size
     val line = if (dark) c.butter else LightHatch.ink
     val fill = if (dark) c.plateDarkSubject else LightHatch.plateSubject
     val shape = RoundedCornerShape(radius)

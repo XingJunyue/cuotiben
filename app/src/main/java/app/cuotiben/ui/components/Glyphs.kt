@@ -18,7 +18,7 @@ import app.cuotiben.ui.theme.LocalHatch
 import app.cuotiben.ui.theme.Size
 
 /** 本应用唯一的图标族：24 格网的圆头墨线字形，统一 1.5dp 线宽。 */
-enum class Glyph { Add, Back, Close, More, Camera, Image, Export, Import, Sync, Trash, Edit, Ask, Spark, Clock, Check, Book, Cards, Calendar, Person, Chevron, Flag, Copy, Tag, Flame, Left, Right }
+enum class Glyph { Add, Back, Close, More, Camera, Image, Export, Import, Sync, Trash, Edit, Ask, Spark, Clock, Check, Book, Cards, Calendar, Person, Chevron, Flag, Copy, Tag, Flame, Left, Right, Up, Down }
 
 @Composable
 fun GlyphIcon(g: Glyph, modifier: Modifier = Modifier, tint: Color = LocalHatch.current.ink, size: Dp = Size.glyph) {
@@ -41,6 +41,8 @@ fun DrawScope.drawGlyph(g: Glyph, c: Color, sw: Float) {
         Glyph.Add -> { line(12f, 5f, 12f, 19f); line(5f, 12f, 19f, 12f) }
         Glyph.Back, Glyph.Left -> path { m(15f, 5f); l(8f, 12f); l(15f, 19f) }
         Glyph.Right, Glyph.Chevron -> path { m(9f, 5f); l(16f, 12f); l(9f, 19f) }
+        Glyph.Up -> path { m(5f, 15f); l(12f, 8f); l(19f, 15f) }
+        Glyph.Down -> path { m(5f, 9f); l(12f, 16f); l(19f, 9f) }
         Glyph.Close -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
         Glyph.More -> { listOf(6f, 12f, 18f).forEach { drawCircle(c, 1.4f * u, p(it, 12f)) } }
         Glyph.Camera -> { rr(3f, 7f, 18f, 13f, 2.5f); path { m(8f, 7f); l(9.5f, 4.5f); l(14.5f, 4.5f); l(16f, 7f) }; circle(12f, 13.5f, 3.6f) }
