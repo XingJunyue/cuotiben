@@ -61,27 +61,28 @@ fun ExportScreen(preset: List<String>?) {
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader("导出 PDF", { nav.pop() })
-        if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }; return@Column }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.margin)) {
-            HText(title, Type.detailTitle, maxLines = 2)
-            HText("A4 白底，适合打印；不附答案时每题留出作答区。", Type.aside, color = c.secondary)
-            if (preset == null) {
-                SectionHead("学科", "${picked.size} / ${subjects.size}")
-                if (subjects.isEmpty()) HText("还没有错题可以导出。", Type.aside, color = c.secondary)
-                subjects.forEach { s ->
-                    val n = list.count { it.subject == s }
-                    Toggle(s, "$n 题", s in picked) { if (it) picked.add(s) else picked.remove(s) }
+        if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() } } else {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.margin)) {
+                HText(title, Type.detailTitle, maxLines = 2)
+                HText("A4 白底，适合打印；不附答案时每题留出作答区。", Type.aside, color = c.secondary)
+                if (preset == null) {
+                    SectionHead("学科", "${picked.size} / ${subjects.size}")
+                    if (subjects.isEmpty()) HText("还没有错题可以导出。", Type.aside, color = c.secondary)
+                    subjects.forEach { s ->
+                        val n = list.count { it.subject == s }
+                        Toggle(s, "$n 题", s in picked) { if (it) picked.add(s) else picked.remove(s) }
+                    }
                 }
+                SectionHead("选项")
+                Toggle("附上答案与笔记", "关掉就是一份可以重做的练习卷", answers) { answers = it }
+                if (preset == null) Toggle("只导出近期到期的", "今天和明天要复习的题", onlyDue) { onlyDue = it }
+                error?.let { Spacer(Modifier.height(Space.s12)); ErrorLine(it) }
+                Spacer(Modifier.height(Space.s20))
             }
-            SectionHead("选项")
-            Toggle("附上答案与笔记", "关掉就是一份可以重做的练习卷", answers) { answers = it }
-            if (preset == null) Toggle("只导出近期到期的", "今天和明天要复习的题", onlyDue) { onlyDue = it }
-            error?.let { Spacer(Modifier.height(Space.s12)); ErrorLine(it) }
-            Spacer(Modifier.height(Space.s20))
-        }
-        Column(Modifier.padding(horizontal = Space.margin).navigationBarsPadding().padding(bottom = Space.s12)) {
-            PrimaryButton(if (chosen.isEmpty()) "没有可导出的题" else "导出 ${chosen.size} 题", enabled = chosen.isNotEmpty(), loading = busy) {
-                launcher.launch("错题本-${title}-${Repo.day(System.currentTimeMillis())}.pdf")
+            Column(Modifier.padding(horizontal = Space.margin).navigationBarsPadding().padding(bottom = Space.s12)) {
+                PrimaryButton(if (chosen.isEmpty()) "没有可导出的题" else "导出 ${chosen.size} 题", enabled = chosen.isNotEmpty(), loading = busy) {
+                    launcher.launch("错题本-${title}-${Repo.day(System.currentTimeMillis())}.pdf")
+                }
             }
         }
     }

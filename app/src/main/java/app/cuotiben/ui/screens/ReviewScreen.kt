@@ -42,43 +42,44 @@ fun ReviewTab() {
     val list = qs
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(todayCaps(), "复习") { RoundKey(Glyph.Flag, "考前模式") { nav.push(Route.Exam) } }
-        if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }; return@Column }
-        val now = remember(list, logs) { System.currentTimeMillis() }
-        val t = remember(list, logs) { Analysis.today(list, logs, now) }
-        val plan = remember(list, logs, repo.prefs.examEnabled, repo.prefs.examDate, repo.prefs.examSubjects) { Analysis.examPlan(repo.prefs, list, logs, now) }
-        val sod = Analysis.startOfDay(now)
-        val reviewedToday = remember(logs) { logs.filter { it.at >= sod }.map { it.questionId }.toSet() }
-        val upcoming = remember(list, now) { list.filter { it.due < sod + 7 * Fsrs.DAY || it.id in reviewedToday }.sortedBy { it.due }.take(30) }
+        if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() } } else {
+            val now = remember(list, logs) { System.currentTimeMillis() }
+            val t = remember(list, logs) { Analysis.today(list, logs, now) }
+            val plan = remember(list, logs, repo.prefs.examEnabled, repo.prefs.examDate, repo.prefs.examSubjects) { Analysis.examPlan(repo.prefs, list, logs, now) }
+            val sod = Analysis.startOfDay(now)
+            val reviewedToday = remember(logs) { logs.filter { it.at >= sod }.map { it.questionId }.toSet() }
+            val upcoming = remember(list, now) { list.filter { it.due < sod + 7 * Fsrs.DAY || it.id in reviewedToday }.sortedBy { it.due }.take(30) }
 
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = Space.margin, end = Space.margin, bottom = Space.s26)) {
-            item {
-                Spacer(Modifier.height(Space.s10))
-                when {
-                    list.isEmpty() -> NoteCard("还没开始", "错题本还是空的。先去「错题」记几道，明天这里就有复习了。")
-                    plan != null && plan.passed -> NoteCard("考试结束", "${repo.prefs.examName.ifBlank { "这场考试" }}已经过去了。辛苦了！可以在右上角结束考前模式。")
-                    plan != null -> {
-                        ExamHero(plan) { if (plan.queue.isNotEmpty()) nav.push(Route.Review(ReviewMode.Exam)) }
-                        Spacer(Modifier.height(Space.s20))
-                        if (plan.queue.isNotEmpty()) PrimaryButton("开始今天的冲刺") { nav.push(Route.Review(ReviewMode.Exam)) }
-                        else NoteCard("今日完成", "今天的冲刺目标达成了。明天继续，考前每道题都会过一遍。", pencil = false)
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = Space.margin, end = Space.margin, bottom = Space.s26)) {
+                item {
+                    Spacer(Modifier.height(Space.s10))
+                    when {
+                        list.isEmpty() -> NoteCard("还没开始", "错题本还是空的。先去「错题」记几道，明天这里就有复习了。")
+                        plan != null && plan.passed -> NoteCard("考试结束", "${repo.prefs.examName.ifBlank { "这场考试" }}已经过去了。辛苦了！可以在右上角结束考前模式。")
+                        plan != null -> {
+                            ExamHero(plan) { if (plan.queue.isNotEmpty()) nav.push(Route.Review(ReviewMode.Exam)) }
+                            Spacer(Modifier.height(Space.s20))
+                            if (plan.queue.isNotEmpty()) PrimaryButton("开始今天的冲刺") { nav.push(Route.Review(ReviewMode.Exam)) }
+                            else NoteCard("今日完成", "今天的冲刺目标达成了。明天继续，考前每道题都会过一遍。", pencil = false)
+                        }
+                        t.dueNow > 0 -> {
+                            DueHero(list.filter { it.due <= now }.minBy { it.due }, t) { nav.push(Route.Review(ReviewMode.Due)) }
+                            Spacer(Modifier.height(Space.s20))
+                            PrimaryButton("开始复习 ${t.dueNow} 题") { nav.push(Route.Review(ReviewMode.Due)) }
+                        }
+                        else -> {
+                            val next = list.minByOrNull { it.due }
+                            NoteCard("今日完成", "今天的错题都复习完了。" + (next?.let { "下一题${relDue(it.due).removeSuffix("到期")}到期。" } ?: ""))
+                        }
                     }
-                    t.dueNow > 0 -> {
-                        DueHero(list.filter { it.due <= now }.minBy { it.due }, t) { nav.push(Route.Review(ReviewMode.Due)) }
-                        Spacer(Modifier.height(Space.s20))
-                        PrimaryButton("开始复习 ${t.dueNow} 题") { nav.push(Route.Review(ReviewMode.Due)) }
-                    }
-                    else -> {
-                        val next = list.minByOrNull { it.due }
-                        NoteCard("今日完成", "今天的错题都复习完了。" + (next?.let { "下一题${relDue(it.due).removeSuffix("到期")}到期。" } ?: ""))
-                    }
+                    Spacer(Modifier.height(Space.s20))
+                    FigureStrip(listOf("${t.dueToday}" to "今日到期", "${t.reviewedToday}" to "今日已复习", (t.retention?.let { "$it%" } ?: "—") to "记忆保持率"))
+                    if (upcoming.isNotEmpty()) SectionHead("接下来一周", "${upcoming.size} 题")
                 }
-                Spacer(Modifier.height(Space.s20))
-                FigureStrip(listOf("${t.dueToday}" to "今日到期", "${t.reviewedToday}" to "今日已复习", (t.retention?.let { "$it%" } ?: "—") to "记忆保持率"))
-                if (upcoming.isNotEmpty()) SectionHead("接下来一周", "${upcoming.size} 题")
-            }
-            items(upcoming, key = { it.id }) { q ->
-                val mark = when { q.id in reviewedToday && q.due > now -> Mark.Done; q.due <= now -> Mark.Due; else -> Mark.Todo }
-                StepRow(q, mark, last = q == upcoming.last()) { nav.push(Route.Detail(q.id)) }
+                items(upcoming, key = { it.id }) { q ->
+                    val mark = when { q.id in reviewedToday && q.due > now -> Mark.Done; q.due <= now -> Mark.Due; else -> Mark.Todo }
+                    StepRow(q, mark, last = q == upcoming.last()) { nav.push(Route.Detail(q.id)) }
+                }
             }
         }
     }
@@ -137,59 +138,58 @@ fun ReviewSession(mode: ReviewMode) {
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(title, { nav.pop() }, Glyph.Close)
-        if (!ready) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }; return@Column }
-        if (queue.isEmpty()) {
-            Column(Modifier.padding(Space.margin)) {
-                NoteCard("没有题目", "这一组现在没有要复习的题。")
-                Spacer(Modifier.height(Space.s26)); PrimaryButton("返回") { nav.pop() }
+        if (!ready) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() } } else {
+            if (queue.isEmpty()) {
+                Column(Modifier.padding(Space.margin)) {
+                    NoteCard("没有题目", "这一组现在没有要复习的题。")
+                    Spacer(Modifier.height(Space.s26)); PrimaryButton("返回") { nav.pop() }
+                }
+            } else if (currentId == null) {
+                Column(Modifier.fillMaxSize().padding(horizontal = Space.margin), verticalArrangement = Arrangement.Center) {
+                    Doodle(Art.Leaf, Modifier.size(Size.doodle * 2).align(Alignment.CenterHorizontally), tilt = Size.doodleTilt / 3)
+                    Spacer(Modifier.height(Space.s20))
+                    FigureStrip(listOf("${queue.distinct().size}" to "本轮题目", "$againCount" to "重来次数", "${queue.size}" to "共翻牌"))
+                    Spacer(Modifier.height(Space.s26))
+                    NoteCard("这一轮完成", if (againCount == 0) "一题没错，漂亮。" else "重来过的题，过几分钟会再到期，别担心。", pencil = false)
+                    Spacer(Modifier.height(Space.s26))
+                    PrimaryButton("完成") { nav.pop() }
+                }
+            } else {
+            Box(Modifier.padding(horizontal = Space.margin)) {
+                ThinBar(idx / queue.size.toFloat(), "第 ${idx + 1} / ${queue.size} 题", pct = "${idx * 100 / queue.size}%")
             }
-            return@Column
-        }
-        if (currentId == null) {
-            Column(Modifier.fillMaxSize().padding(horizontal = Space.margin), verticalArrangement = Arrangement.Center) {
-                Doodle(Art.Leaf, Modifier.size(Size.doodle * 2).align(Alignment.CenterHorizontally), tilt = Size.doodleTilt / 3)
-                Spacer(Modifier.height(Space.s20))
-                FigureStrip(listOf("${queue.distinct().size}" to "本轮题目", "$againCount" to "重来次数", "${queue.size}" to "共翻牌"))
-                Spacer(Modifier.height(Space.s26))
-                NoteCard("这一轮完成", if (againCount == 0) "一题没错，漂亮。" else "重来过的题，过几分钟会再到期，别担心。", pencil = false)
-                Spacer(Modifier.height(Space.s26))
-                PrimaryButton("完成") { nav.pop() }
+            val reduce = LocalReduceMotion.current
+            AnimatedContent(
+                targetState = q, modifier = Modifier.weight(1f),
+                transitionSpec = {
+                    if (reduce) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    else (slideInHorizontally(tween(Motion.mediumMs)) { it / 4 } + fadeIn(tween(Motion.mediumMs))) togetherWith fadeOut(tween(Motion.fastMs))
+                },
+                contentKey = { it?.id }, label = "card",
+            ) { cur ->
+                if (cur == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }
+                else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.margin, vertical = Space.s16)) {
+                    ReviewCard(cur, revealed)
+                }
             }
-            return@Column
-        }
-        Box(Modifier.padding(horizontal = Space.margin)) {
-            ThinBar(idx / queue.size.toFloat(), "第 ${idx + 1} / ${queue.size} 题", pct = "${idx * 100 / queue.size}%")
-        }
-        val reduce = LocalReduceMotion.current
-        AnimatedContent(
-            targetState = q, modifier = Modifier.weight(1f),
-            transitionSpec = {
-                if (reduce) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                else (slideInHorizontally(tween(Motion.mediumMs)) { it / 4 } + fadeIn(tween(Motion.mediumMs))) togetherWith fadeOut(tween(Motion.fastMs))
-            },
-            contentKey = { it?.id }, label = "card",
-        ) { cur ->
-            if (cur == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }
-            else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.margin, vertical = Space.s16)) {
-                ReviewCard(cur, revealed)
-            }
-        }
-        val cur = q
-        Column(Modifier.padding(horizontal = Space.margin).navigationBarsPadding().padding(bottom = Space.s12, top = Space.s10)) {
-            if (!revealed || cur == null) PrimaryButton("显示答案", enabled = cur != null) { revealed = true }
-            else {
-                val preview = remember(cur.id, cur.updatedAt) { repo.fsrs.preview(cur.card, System.currentTimeMillis()) }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s10)) {
-                    listOf(Rating.Again to "重来", Rating.Hard to "困难", Rating.Good to "良好", Rating.Easy to "简单").forEach { (r, label) ->
-                        RatingKey(label, formatInterval(preview[r] ?: 0), r == Rating.Good, Modifier.weight(1f)) {
-                            scope.launch {
-                                repo.review(cur.id, r)
-                                if (r == Rating.Again) { againCount++; if (cur.id !in requeued) { requeued += cur.id; queue.add(cur.id) } }
-                                revealed = false; idx++
+            val cur = q
+            Column(Modifier.padding(horizontal = Space.margin).navigationBarsPadding().padding(bottom = Space.s12, top = Space.s10)) {
+                if (!revealed || cur == null) PrimaryButton("显示答案", enabled = cur != null) { revealed = true }
+                else {
+                    val preview = remember(cur.id, cur.updatedAt) { repo.fsrs.preview(cur.card, System.currentTimeMillis()) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s10)) {
+                        listOf(Rating.Again to "重来", Rating.Hard to "困难", Rating.Good to "良好", Rating.Easy to "简单").forEach { (r, label) ->
+                            RatingKey(label, formatInterval(preview[r] ?: 0), r == Rating.Good, Modifier.weight(1f)) {
+                                scope.launch {
+                                    repo.review(cur.id, r)
+                                    if (r == Rating.Again) { againCount++; if (cur.id !in requeued) { requeued += cur.id; queue.add(cur.id) } }
+                                    revealed = false; idx++
+                                }
                             }
                         }
                     }
                 }
+            }
             }
         }
     }

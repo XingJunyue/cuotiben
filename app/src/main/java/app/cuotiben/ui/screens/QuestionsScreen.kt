@@ -44,34 +44,35 @@ fun QuestionsScreen() {
                 RoundKey(Glyph.Close, "取消选择") { selected.clear() }
             }
         }
-        if (list.isEmpty()) { EmptyNotebook(); return@Column }
+        if (list.isEmpty()) { EmptyNotebook() } else {
 
-        LazyVerticalGrid(
-            GridCells.Fixed(3), Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Space.margin, end = Space.margin, bottom = Space.s26),
-            horizontalArrangement = Arrangement.spacedBy(Space.s16), verticalArrangement = Arrangement.spacedBy(Space.s20),
-        ) {
-            item(span = { GridItemSpan(3) }) {
-                Column {
-                    Spacer(Modifier.height(Space.s10))
-                    if (plan != null && !plan.passed) ExamHero(plan) { nav.push(Route.Review(ReviewMode.Exam)) }
-                    else if (today.dueNow > 0) DueHero(list.filter { it.due <= now }.minByOrNull { it.due }!!, today) { nav.push(Route.Review(ReviewMode.Due)) }
-                    Spacer(Modifier.height(Space.s20))
-                    FigureStrip(listOf("${list.size}" to "错题总数", "${today.dueToday}" to "今日到期", "${today.addedThisWeek}" to "本周新增"))
+            LazyVerticalGrid(
+                GridCells.Fixed(3), Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = Space.margin, end = Space.margin, bottom = Space.s26),
+                horizontalArrangement = Arrangement.spacedBy(Space.s16), verticalArrangement = Arrangement.spacedBy(Space.s20),
+            ) {
+                item(span = { GridItemSpan(3) }) {
+                    Column {
+                        Spacer(Modifier.height(Space.s10))
+                        if (plan != null && !plan.passed) ExamHero(plan) { nav.push(Route.Review(ReviewMode.Exam)) }
+                        else if (today.dueNow > 0) DueHero(list.filter { it.due <= now }.minByOrNull { it.due }!!, today) { nav.push(Route.Review(ReviewMode.Due)) }
+                        Spacer(Modifier.height(Space.s20))
+                        FigureStrip(listOf("${list.size}" to "错题总数", "${today.dueToday}" to "今日到期", "${today.addedThisWeek}" to "本周新增"))
+                    }
                 }
-            }
-            item(span = { GridItemSpan(3) }) {
-                TextTabs(tabs, f, Modifier.padding(top = Space.s10), edge = Space.none) { filter = it; selected.clear() }
-            }
-            item(span = { GridItemSpan(3) }) {
-                SectionHead(if (f == 0) "全部错题" else tabs[f], "${shown.size} 题 · ${shown.count { it.due <= now }} 题到期")
-            }
-            items(shown, key = { it.id }) { q ->
-                PlateCell(q, logs, selected.contains(q.id), selecting = selected.isNotEmpty(),
-                    onLong = { if (!selected.contains(q.id)) selected.add(q.id) },
-                ) {
-                    if (selected.isNotEmpty()) { if (selected.contains(q.id)) selected.remove(q.id) else selected.add(q.id) }
-                    else nav.push(Route.Detail(q.id))
+                item(span = { GridItemSpan(3) }) {
+                    TextTabs(tabs, f, Modifier.padding(top = Space.s10), edge = Space.none) { filter = it; selected.clear() }
+                }
+                item(span = { GridItemSpan(3) }) {
+                    SectionHead(if (f == 0) "全部错题" else tabs[f], "${shown.size} 题 · ${shown.count { it.due <= now }} 题到期")
+                }
+                items(shown, key = { it.id }) { q ->
+                    PlateCell(q, logs, selected.contains(q.id), selecting = selected.isNotEmpty(),
+                        onLong = { if (!selected.contains(q.id)) selected.add(q.id) },
+                    ) {
+                        if (selected.isNotEmpty()) { if (selected.contains(q.id)) selected.remove(q.id) else selected.add(q.id) }
+                        else nav.push(Route.Detail(q.id))
+                    }
                 }
             }
         }

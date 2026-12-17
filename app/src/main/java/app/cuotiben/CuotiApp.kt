@@ -18,7 +18,11 @@ import app.cuotiben.fsrs.Fsrs
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
-class CuotiApp : Application() {
+class CuotiApp : Application(), Configuration.Provider {
+    /** WorkManager 按需初始化：即使启动器没跑（或被系统/ROM 拦了），getInstance 也不会抛异常。 */
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().setMinimumLoggingLevel(android.util.Log.INFO).build()
+
     private var _repo: Repo? = null
     /** 首次访问时若启动阶段没建成，会再试一次；仍失败就抛出（由 CrashGuard 记录）。 */
     val repo: Repo

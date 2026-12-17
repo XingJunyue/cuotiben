@@ -32,54 +32,55 @@ fun StatsScreen() {
     val list = qs
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(todayCaps(), "统计")
-        if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() }; return@Column }
-        val now = remember(list, logs) { System.currentTimeMillis() }
-        val t = remember(list, logs) { Analysis.today(list, logs, now) }
-        val months = remember { (2 downTo 0).map { back -> Calendar.getInstance().apply { add(Calendar.MONTH, -back) } } }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            TextTabs(months.map { "${it.get(Calendar.MONTH) + 1}月" }, 2 - monthBack) { monthBack = 2 - it }
-            Spacer(Modifier.height(Space.s10))
-            val cal = months[2 - monthBack]
-            Box(Modifier.padding(horizontal = Space.sheetMargin)) {
-                MonthSheet(cal, list, logs, t)
-            }
-            // 两张贴纸咬住纸页下沿
-            Row(
-                Modifier.fillMaxWidth().offset(y = -Space.s12).padding(horizontal = Space.margin),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top,
-            ) {
-                val total = t.reviewedToday + t.dueNow
-                HalfGauge(if (total == 0) 0f else t.reviewedToday / total.toFloat(), "${t.reviewedToday}", "今日完成", "${t.reviewedToday} / $total 题", tilt = Size.stickerTiltA)
-                BadgePill(Glyph.Flame, "${t.streak} 天", "连续复习", Modifier.padding(top = Space.s26), tilt = Size.stickerTiltB)
-            }
-            Column(Modifier.padding(horizontal = Space.margin)) {
-                SectionHead("弱点分析", "按弱点分排序")
-            }
-            TextTabs(Dim.values().map { it.label }, dim) { dim = it }
-            val byQ = remember(logs) { logs.groupBy { it.questionId } }
-            val groups = remember(list, byQ, dim) { Analysis.groups(list, byQ, Dim.values()[dim]) }
-            Column(Modifier.padding(horizontal = Space.margin)) {
-                if (groups.isEmpty()) {
-                    Spacer(Modifier.height(Space.s14))
-                    NoteCard("还画不出来", when (Dim.values()[dim]) {
-                        Dim.Subject -> "记几道错题、复习几次之后，这里会画出最薄弱的学科。"
-                        Dim.Tag -> "给错题加上标签（比如「粗心」「计算」），这里就能按标签找弱点。"
-                        Dim.Knowledge -> "给错题标上知识点" + (if (repo.prefs.aiConfigured) "，或在题目里点「自动识别知识点」" else "") + "，这里就能看到最弱的知识点。"
-                    }, pencil = false)
-                } else {
-                    val top = groups.take(6)
-                    val maxS = top.maxOf { it.score }.coerceAtLeast(0.01f)
-                    Spacer(Modifier.height(Space.s14))
-                    PenBars(top.map { it.score / maxS }, top.map { it.key }, highlight = 0) { i ->
-                        nav.push(Route.Review(ReviewMode.Filter(Dim.values()[dim], top[i].key)))
-                    }
-                    Spacer(Modifier.height(Space.s14))
-                    groups.take(10).forEachIndexed { i, g ->
-                        WeakRow(i + 1, g) { nav.push(Route.Review(ReviewMode.Filter(Dim.values()[dim], g.key))) }
-                        Hairline(Modifier.padding(start = Space.s26 + Space.s10))
-                    }
+        if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() } } else {
+            val now = remember(list, logs) { System.currentTimeMillis() }
+            val t = remember(list, logs) { Analysis.today(list, logs, now) }
+            val months = remember { (2 downTo 0).map { back -> Calendar.getInstance().apply { add(Calendar.MONTH, -back) } } }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                TextTabs(months.map { "${it.get(Calendar.MONTH) + 1}月" }, 2 - monthBack) { monthBack = 2 - it }
+                Spacer(Modifier.height(Space.s10))
+                val cal = months[2 - monthBack]
+                Box(Modifier.padding(horizontal = Space.sheetMargin)) {
+                    MonthSheet(cal, list, logs, t)
                 }
-                Spacer(Modifier.height(Space.s26))
+                // 两张贴纸咬住纸页下沿
+                Row(
+                    Modifier.fillMaxWidth().offset(y = -Space.s12).padding(horizontal = Space.margin),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top,
+                ) {
+                    val total = t.reviewedToday + t.dueNow
+                    HalfGauge(if (total == 0) 0f else t.reviewedToday / total.toFloat(), "${t.reviewedToday}", "今日完成", "${t.reviewedToday} / $total 题", tilt = Size.stickerTiltA)
+                    BadgePill(Glyph.Flame, "${t.streak} 天", "连续复习", Modifier.padding(top = Space.s26), tilt = Size.stickerTiltB)
+                }
+                Column(Modifier.padding(horizontal = Space.margin)) {
+                    SectionHead("弱点分析", "按弱点分排序")
+                }
+                TextTabs(Dim.values().map { it.label }, dim) { dim = it }
+                val byQ = remember(logs) { logs.groupBy { it.questionId } }
+                val groups = remember(list, byQ, dim) { Analysis.groups(list, byQ, Dim.values()[dim]) }
+                Column(Modifier.padding(horizontal = Space.margin)) {
+                    if (groups.isEmpty()) {
+                        Spacer(Modifier.height(Space.s14))
+                        NoteCard("还画不出来", when (Dim.values()[dim]) {
+                            Dim.Subject -> "记几道错题、复习几次之后，这里会画出最薄弱的学科。"
+                            Dim.Tag -> "给错题加上标签（比如「粗心」「计算」），这里就能按标签找弱点。"
+                            Dim.Knowledge -> "给错题标上知识点" + (if (repo.prefs.aiConfigured) "，或在题目里点「自动识别知识点」" else "") + "，这里就能看到最弱的知识点。"
+                        }, pencil = false)
+                    } else {
+                        val top = groups.take(6)
+                        val maxS = top.maxOf { it.score }.coerceAtLeast(0.01f)
+                        Spacer(Modifier.height(Space.s14))
+                        PenBars(top.map { it.score / maxS }, top.map { it.key }, highlight = 0) { i ->
+                            nav.push(Route.Review(ReviewMode.Filter(Dim.values()[dim], top[i].key)))
+                        }
+                        Spacer(Modifier.height(Space.s14))
+                        groups.take(10).forEachIndexed { i, g ->
+                            WeakRow(i + 1, g) { nav.push(Route.Review(ReviewMode.Filter(Dim.values()[dim], g.key))) }
+                            Hairline(Modifier.padding(start = Space.s26 + Space.s10))
+                        }
+                    }
+                    Spacer(Modifier.height(Space.s26))
+                }
             }
         }
     }
