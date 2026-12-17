@@ -35,6 +35,7 @@ class LaunchSmokeTest {
 
     @Test fun freshInstallLaunchesAndComposesAllTabs() {
         val app = ApplicationProvider.getApplicationContext<CuotiApp>()
+        CrashGuard.pending(app)?.let { println("SMOKE crash recorded during launch:\n$it") }
         app.initErrors.forEach { (n, e) -> println("SMOKE init step failed: $n"); e.printStackTrace(System.out) }
         // 测试环境里没有的东西不算应用的错（目前没有例外）
         assertTrue("init errors: " + app.initErrors.map { it.first + ": " + it.second }, app.initErrors.isEmpty())
@@ -58,6 +59,10 @@ class LaunchSmokeTest {
         }
         compose.waitForIdle()
         cycleTabs("data")
+        Thread.sleep(500); compose.waitForIdle()
+        val crash = CrashGuard.pending(app)
+        if (crash != null) println("SMOKE background crash recorded:\n$crash")
+        assertTrue("后台线程有未捕获异常：\n$crash", crash == null)
     }
 }
 

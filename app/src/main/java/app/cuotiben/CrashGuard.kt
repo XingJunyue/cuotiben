@@ -26,8 +26,8 @@ object CrashGuard {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             runCatching { record(app, "线程 ${t.name} 未捕获异常", e) }
-            if (prev != null) prev.uncaughtException(t, e)
-            else { android.os.Process.killProcess(android.os.Process.myPid()); kotlin.system.exitProcess(10) }
+            // Android 上 prev 总是系统的 KillApplicationHandler（负责结束进程）；没有时只打印，不自行退出
+            if (prev != null) prev.uncaughtException(t, e) else e.printStackTrace()
         }
     }
 
