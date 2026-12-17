@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import app.cuotiben.data.Question
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.io.File
@@ -62,7 +63,7 @@ class AssistantTest {
     @Test fun typedQuestionPromptAndDelete() = runBlocking {
         val repo = app.repo
         val id = repo.createFreeChat("", null)
-        val fq = app.cuotiben.data.Question(id = id, serial = 0, subject = "", createdAt = 0, updatedAt = 0)
+        val fq = Question(id = id, serial = 0, subject = "", createdAt = 0, updatedAt = 0)
         val msgs = Repo.chatMessages(fq, listOf(ChatMsg(questionId = id, role = "user", content = "∫x eˣ dx 怎么算", at = 1)), emptyList(), free = true)
         val sys = msgs.getJSONObject(0).getString("content")
         assertTrue(sys, sys.contains("见学生的第一条消息") && sys.contains("未定"))

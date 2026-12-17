@@ -22,6 +22,7 @@ import app.cuotiben.ui.Route
 import app.cuotiben.ui.ReviewMode
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
+import app.cuotiben.ui.Tabs
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -71,8 +72,8 @@ class ScreenshotTest {
         compose.runOnIdle { app.repo.completeSubjectSetup(listOf("高等数学", "线性代数", "大学物理", "大学英语")) }
         compose.waitForIdle()
         shot("01-home-empty")
-        nav { it.nav.tab = app.cuotiben.ui.Tabs.REVIEW }; shot("02-review-empty")
-        nav { it.nav.tab = app.cuotiben.ui.Tabs.ASSISTANT }; shot("03-assistant-unconfigured")
+        nav { it.nav.tab = Tabs.REVIEW }; shot("02-review-empty")
+        nav { it.nav.tab = Tabs.ASSISTANT }; shot("03-assistant-unconfigured")
 
         val now = System.currentTimeMillis()
         val ids = runBlocking {
@@ -106,9 +107,9 @@ class ScreenshotTest {
         runCatching { compose.onNodeWithContentDescription("搜索").performTextInput("线性") }
         waitText("搜索结果"); shot("15-search")
         runCatching { compose.onNodeWithContentDescription("清空搜索").performClick() }
-        nav { it.nav.tab = app.cuotiben.ui.Tabs.REVIEW }; shot("11-review-tab")
-        nav { it.nav.tab = app.cuotiben.ui.Tabs.STATS }; shot("12-stats")
-        nav { it.nav.tab = app.cuotiben.ui.Tabs.ME }; shot("13-me")
+        nav { it.nav.tab = Tabs.REVIEW }; shot("11-review-tab")
+        nav { it.nav.tab = Tabs.STATS }; shot("12-stats")
+        nav { it.nav.tab = Tabs.ME }; shot("13-me")
         nav { it.nav.tab = 0 }
         nav { it.nav.push(Route.Detail(ids[0])) }; waitText("求极限"); shot("20-detail")
         nav { it.nav.pop() }
@@ -142,7 +143,7 @@ class ScreenshotTest {
                 "答案：1/2\n\n想一想：如果分母换成 x³，结果会怎样？"))
             id
         }
-        nav { it.nav.tab = app.cuotiben.ui.Tabs.ASSISTANT }; waitText("最近的对话"); shot("16-assistant")
+        nav { it.nav.tab = Tabs.ASSISTANT }; waitText("最近的对话"); shot("16-assistant")
         nav { it.nav.thread = fid }; waitText("存成错题"); shot("17-assistant-chat")
         nav { it.nav.thread = null; it.nav.tab = 0 }
         nav { it.nav.push(Route.Subjects) }; shot("25-subjects")

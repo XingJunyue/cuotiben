@@ -24,6 +24,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import app.cuotiben.data.Repo
+import app.cuotiben.data.ChatMsg
+import app.cuotiben.ui.Tabs
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -164,15 +167,15 @@ class LaunchSmokeTest {
         compose.activityRule.scenario.onActivity { it.nav.book = null }; compose.waitForIdle()
 
         // 0.3.1 助手栏：首页（拍题问 / 打字问）+ 最近的对话；随手问的对话页有「存成错题」
-        compose.activityRule.scenario.onActivity { it.nav.tab = app.cuotiben.ui.Tabs.ASSISTANT }; compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { it.nav.tab = Tabs.ASSISTANT }; compose.waitForIdle()
         waitText("问一道题", "助手首页")
         waitText("拍题问", "拍题问按钮")
         waitText("最近的对话", "最近的对话")
         val fid = runBlocking {
             val id = app.repo.createFreeChat("求 lim(x→0) sin x / x", null)
             val t = System.currentTimeMillis()
-            app.repo.dao.insertChat(app.cuotiben.data.ChatMsg(questionId = id, role = "user", content = "讲讲这道题", at = t, kind = app.cuotiben.data.Repo.CHAT_EXPLAIN))
-            app.repo.dao.insertChat(app.cuotiben.data.ChatMsg(questionId = id, role = "assistant", content = "重要极限。\n\n答案：1", at = t + 1))
+            app.repo.dao.insertChat(ChatMsg(questionId = id, role = "user", content = "讲讲这道题", at = t, kind = Repo.CHAT_EXPLAIN))
+            app.repo.dao.insertChat(ChatMsg(questionId = id, role = "assistant", content = "重要极限。\n\n答案：1", at = t + 1))
             id
         }
         waitText("求 lim(x→0) sin x / x", "随手问进了最近的对话")
