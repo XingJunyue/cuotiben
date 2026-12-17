@@ -10,8 +10,17 @@ import org.json.JSONObject
 
 data class DriveFile(val id: String, val name: String, val updatedAt: Long)
 
+/** 同步用到的 Drive 调用（测试里换成假的）。 */
+interface DriveApi {
+    fun list(): List<DriveFile>
+    fun download(id: String): ByteArray
+    /** 新建或覆盖。返回 fileId。 */
+    fun put(existingId: String?, name: String, mime: String, data: ByteArray, updatedAt: Long): String
+    fun delete(id: String)
+}
+
 /** Google Drive v3 REST，只在 appDataFolder（应用私有、对用户隐藏的空间）里读写。 */
-class Drive(private val token: String) {
+class Drive(private val token: String) : DriveApi {
     private val api = "https://www.googleapis.com/drive/v3"
     private val upload = "https://www.googleapis.com/upload/drive/v3"
     private val json = "application/json; charset=UTF-8".toMediaType()
@@ -24,7 +33,7 @@ class Drive(private val token: String) {
         }
     }
 
-    fun list(): List<DriveFile> {
+    override fun list(): List<DriveFile> {
         val out = mutableListOf<DriveFile>()
         var page: String? = null
         do {
@@ -45,10 +54,10 @@ class Drive(private val token: String) {
         return out
     }
 
-    fun download(id: String): ByteArray = call(Request.Builder().url("$api/files/$id?alt=media"))
+    override fun download(id: String): ByteArray = call(Request.Builder().url("$api/files/$id?alt=media"))
 
     /** 新建或覆盖。返回 fileId。 */
-    fun put(existingId: String?, name: String, mime: String, data: ByteArray, updatedAt: Long): String {
+    override fun put(existingId: String?, name: String, mime: String, data: ByteArray, updatedAt: Long): String {
         val meta = JSONObject().put("name", name).put("appProperties", JSONObject().put("updatedAt", updatedAt.toString()))
         if (existingId == null) meta.put("parents", org.json.JSONArray().put("appDataFolder"))
         val body = MultipartBody.Builder().setType("multipart/related".toMediaType())
@@ -60,7 +69,7 @@ class Drive(private val token: String) {
         return JSONObject(String(call(req))).getString("id")
     }
 
-    fun delete(id: String) {
+    override fun delete(id: String) {
         try { call(Request.Builder().url("$api/files/$id").delete()) } catch (e: HttpError) { if (e.code != 404) throw e }
     }
 }

@@ -391,11 +391,11 @@ class Repo(private val ctx: Context) {
         prefs.syncing = true
         try {
             var token = driveToken() ?: throw NeedSignIn()
-            try { syncDrive(Drive(token)) } catch (e: HttpError) {
+            try { syncDrive(driveApi(token)) } catch (e: HttpError) {
                 if (e.code != 401) throw e
                 GoogleAuth.invalidate(ctx, token)
                 token = driveToken() ?: throw NeedSignIn()
-                syncDrive(Drive(token))
+                syncDrive(driveApi(token))
             }
             prefs.lastSync = System.currentTimeMillis()
             prefs.syncError = ""
@@ -412,7 +412,13 @@ class Repo(private val ctx: Context) {
       }
     }
 
-    private suspend fun syncDrive(drive: Drive) {
+    /** Drive 接口（测试里换成假的）。 */
+    internal var driveApi: (String) -> DriveApi = { Drive(it) }
+
+    /** 测试用：不经登录，直接拿 [api] 同步一次。 */
+    internal suspend fun syncWith(api: DriveApi) = syncLock.withLock { syncDrive(api) }
+
+    private suspend fun syncDrive(drive: DriveApi) {
         val remote = drive.list()
         val byName = remote.associateBy { it.name }
         val local = dao.allIncludingDeleted().associateBy { it.id }
@@ -470,6 +476,77 @@ class Repo(private val ctx: Context) {
                 val merged = if (uploadedNow.isEmpty()) now else withImages(now, now.imageList.map { i -> uploadedNow[i.key]?.let { i.copy(driveId = it, uploaded = true) } ?: i })
                 dao.upsert(merged.copy(dirty = now.updatedAt != q.updatedAt, driveFileId = fid))
             }
+        }
+        // 题目（含存成错题后挪过去的对话）先同步，再同步随手问
+        syncFree(drive, remote, byName)
+    }
+
+    /** 随手问的同步：拉下比本机新的（含墓碑），再推本机改过的。见 [FreeChat]。 */
+    private suspend fun syncFree(drive: DriveApi, remote: List<DriveFile>, byName: Map<String, DriveFile>) {
+        for (f in remote) {
+            if (!f.name.startsWith("f_") || !f.name.endsWith(".json")) continue
+            val id = f.name.removePrefix("f_").removeSuffix(".json")
+            if (!FreeChat.isFree(id)) continue
+            val l = allFreeChats.firstOrNull { it.id == id }
+            if (l != null && f.updatedAt <= l.updatedAt) {
+                if (l.driveFileId == null) editFree { list -> list.map { if (it.id == id) it.copy(driveFileId = f.id) else it } }
+                continue
+            }
+            val (r, msgs) = FreeChat.fromJson(JSONObject(String(drive.download(f.id))))
+            if (r.id != id) continue
+            applyFree(r.copy(driveFileId = f.id, dirty = false), msgs, imageBytes = null, drive = drive)
+        }
+        for (c in allFreeChats.filter { it.dirty }) {
+            val rf = byName["f_${c.id}.json"]
+            if (rf != null && rf.updatedAt > c.updatedAt) continue
+            var cur = c
+            if (c.deleted) {
+                c.imageDriveId?.let { drive.delete(it) }
+                byName["fimg_${c.id}.jpg"]?.let { if (it.id != c.imageDriveId) drive.delete(it.id) }
+                cur = cur.copy(imageDriveId = null)
+            } else if (c.image != null && c.imageDriveId == null) {
+                val file = java.io.File(c.image)
+                if (file.exists()) cur = cur.copy(imageDriveId = drive.put(byName["fimg_${c.id}.jpg"]?.id, "fimg_${c.id}.jpg", "image/jpeg", file.readBytes(), c.updatedAt))
+            }
+            val body = FreeChat.toJson(cur, if (cur.deleted) emptyList() else dao.chatFor(c.id)).toString().toByteArray()
+            val fid = drive.put(cur.driveFileId ?: rf?.id, "f_${c.id}.json", "application/json", body, cur.updatedAt)
+            // 上传途中又聊了/删了：只记下文件 id，仍留着 dirty 下次再传
+            editFree { list -> list.map { if (it.id != c.id) it else it.copy(driveFileId = fid, imageDriveId = cur.imageDriveId, dirty = it.updatedAt != c.updatedAt) } }
+        }
+    }
+
+    /**
+     * 收到一串随手问（Drive 或备份）：墓碑 → 删掉本机消息和照片；否则替换消息、取照片（[imageBytes] 或从 Drive 下载）。
+     * [r] 已带好 dirty / driveFileId。
+     */
+    private suspend fun applyFree(r: FreeChat, msgs: List<ChatMsg>, imageBytes: ByteArray?, drive: DriveApi?) {
+        val local = allFreeChats.firstOrNull { it.id == r.id }
+        val file = java.io.File(freeDir, "${r.id}.jpg")
+        if (r.deleted) {
+            dao.deleteChatFor(r.id)
+            local?.image?.let { java.io.File(it).delete() }; file.delete()
+            chatError.remove(r.id)
+            editFree { list -> list.filter { it.id != r.id } + r.copy(image = null, text = "") }
+            return
+        }
+        val localDid = local?.imageDriveId
+        var path: String? = local?.image?.takeIf { java.io.File(it).exists() && localDid == r.imageDriveId && imageBytes == null }
+        if (path == null && imageBytes != null) path = runCatching { file.writeBytes(imageBytes); file.path }.getOrNull()
+        if (path == null && r.imageDriveId != null && drive != null)
+            path = runCatching { file.writeBytes(drive.download(r.imageDriveId)); file.path }.getOrNull()
+        dao.replaceChat(r.id, msgs)
+        editFree { list -> listOf(r.copy(image = path)) + list.filter { it.id != r.id } }
+    }
+
+    /** 照片在 Drive 上但本机没有（同步时没下载成）：现在下载。 */
+    private suspend fun ensureFreeImage(id: String): String? {
+        val c = freeChat(id) ?: return null
+        c.image?.takeIf { java.io.File(it).exists() }?.let { return it }
+        val did = c.imageDriveId ?: return null
+        val tok = runCatching { driveToken() }.getOrNull() ?: return null
+        val file = java.io.File(freeDir, "$id.jpg")
+        return runCatching { file.writeBytes(driveApi(tok).download(did)); file.path }.getOrNull()?.also { p ->
+            editFree { list -> list.map { if (it.id == id) it.copy(image = p) else it } }
         }
     }
 
@@ -797,7 +874,7 @@ class Repo(private val ctx: Context) {
             try {
                 val free = FreeChat.isFree(id)
                 val q = dao.get(id) ?: freeQuestion(id) ?: return@launch
-                if (userMsg != null) dao.insertChat(userMsg)
+                if (userMsg != null) { dao.insertChat(userMsg); if (free) touchFree(id) }
                 val history = dao.chatFor(id)
                 val last = history.lastOrNull()
                 if (last == null || last.role != "user") return@launch
@@ -815,7 +892,8 @@ class Repo(private val ctx: Context) {
                 val reply = sb.toString().trim()
                 if (reply.isEmpty()) throw java.io.IOException("助手没有返回内容")
                 dao.insertChat(ChatMsg(questionId = id, role = "assistant", content = reply, at = System.currentTimeMillis(), kind = kind))
-                if (kind == CHAT_SIMILAR) touch(id) { it.copy(similar = reply) } else touch(id) { it }
+                if (free) touchFree(id)
+                else if (kind == CHAT_SIMILAR) touch(id) { it.copy(similar = reply) } else touch(id) { it }
             } catch (e: Exception) {
                 chatError[id] = when {
                     e is HttpError && e.code == 401 -> "接口拒绝了密钥（401），检查 API Key"
@@ -830,8 +908,30 @@ class Repo(private val ctx: Context) {
 
     // ——————————————— 「助手」栏：随手问 ———————————————
 
-    val freeChats: List<FreeChat> get() = FreeChat.decode(prefs.freeChatsJson)
+    /** 全部随手问元数据，含墓碑（删掉/存成错题、等着同步出去的）。 */
+    internal val allFreeChats: List<FreeChat> get() = FreeChat.decode(prefs.freeChatsJson)
+    val freeChats: List<FreeChat> get() = allFreeChats.filter { !it.deleted }
     fun freeChat(id: String): FreeChat? = freeChats.firstOrNull { it.id == id }
+
+    private val freeLock = Any()
+    /** 改随手问元数据（读-改-写一起做，免得同步和聊天同时写丢一方）。 */
+    private fun editFree(f: (List<FreeChat>) -> List<FreeChat>) = synchronized(freeLock) {
+        prefs.freeChatsJson = FreeChat.encode(f(FreeChat.decode(prefs.freeChatsJson)))
+    }
+
+    /** 这串随手问有新消息：记下修改时间，等同步。 */
+    internal fun touchFree(id: String) {
+        val now = System.currentTimeMillis()
+        editFree { list -> list.map { if (it.id == id && !it.deleted) it.copy(updatedAt = maxOf(now, it.updatedAt + 1), dirty = true) else it } }
+        requestSync()
+    }
+
+    /** 删掉/存成错题：留墓碑（同步出去后别的手机也删），本机消息与照片删掉。 */
+    private fun tombstoneFree(id: String, movedTo: String?) {
+        val now = System.currentTimeMillis()
+        editFree { list -> list.map { if (it.id == id) it.copy(deleted = true, movedTo = movedTo, text = "", image = null, dirty = true, updatedAt = maxOf(now, it.updatedAt + 1)) else it } }
+        requestSync()
+    }
     private val freeDir get() = java.io.File(ctx.filesDir, "free").apply { mkdirs() }
 
     /** 最近的对话（每串的最后一条消息）：随手问 + 题目详情里问过的。 */
@@ -847,7 +947,9 @@ class Repo(private val ctx: Context) {
                 f.path
             }.getOrNull()
         }
-        prefs.freeChatsJson = FreeChat.encode(listOf(FreeChat(id, text.trim(), path, System.currentTimeMillis())) + freeChats)
+        val now = System.currentTimeMillis()
+        editFree { listOf(FreeChat(id, text.trim(), path, now, updatedAt = now, dirty = true)) + it }
+        requestSync()
         id
     }
 
@@ -861,12 +963,12 @@ class Repo(private val ctx: Context) {
     /** 随手问在发给助手时当成一道「临时题目」：只有题目文字。 */
     private fun freeQuestion(id: String): Question? {
         val f = freeChat(id) ?: return null
-        return Question(id = id, serial = 0, subject = "", text = f.text, createdAt = f.at, updatedAt = f.at, hasImage = f.image != null)
+        return Question(id = id, serial = 0, subject = "", text = f.text, createdAt = f.at, updatedAt = f.at, hasImage = f.hasImage)
     }
 
     private suspend fun freeImages(id: String): List<String> = withContext(Dispatchers.IO) {
-        val path = freeChat(id)?.image
-        if (!prefs.aiVision || path == null) return@withContext emptyList()
+        if (!prefs.aiVision) return@withContext emptyList()
+        val path = ensureFreeImage(id) ?: return@withContext emptyList()
         listOfNotNull(runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
@@ -890,7 +992,7 @@ class Repo(private val ctx: Context) {
         val reply = history.lastOrNull { it.role == "assistant" && it.kind != CHAT_GOTIT }?.content
             ?: history.lastOrNull { it.role == "assistant" }?.content ?: ""
         val text = f?.text?.takeIf { it.isNotBlank() } ?: firstUser ?: ""
-        val img = f?.image?.let { java.io.File(it) }?.takeIf { it.exists() }
+        val img = ensureFreeImage(id)?.let { java.io.File(it) }?.takeIf { it.exists() }
         val keepLast = prefs.lastSubjectId
         val q = save(Draft(
             subject = "", text = text, correctAnswer = FreeChat.answerFrom(reply), note = reply,
@@ -899,7 +1001,7 @@ class Repo(private val ctx: Context) {
         if (keepLast.isNotEmpty()) prefs.lastSubjectId = keepLast // 自动归类不该改掉下次录题的默认科目
         dao.moveChat(id, q.id)
         touch(q.id) { it } // 对话随题目同步
-        prefs.freeChatsJson = FreeChat.encode(freeChats.filter { it.id != id })
+        tombstoneFree(id, q.id) // 别的手机上这串随手问也删掉（对话随题目过去）
         img?.delete()
         dao.get(q.id) ?: q
     }
@@ -908,7 +1010,7 @@ class Repo(private val ctx: Context) {
     suspend fun deleteFreeChat(id: String) = withContext(Dispatchers.IO) {
         val f = freeChat(id)
         dao.deleteChatFor(id)
-        prefs.freeChatsJson = FreeChat.encode(freeChats.filter { it.id != id })
+        tombstoneFree(id, null)
         f?.image?.let { java.io.File(it).delete() }
         chatError.remove(id)
         Unit
@@ -1038,8 +1140,19 @@ class Repo(private val ctx: Context) {
             }
             arr.put(o)
         }
+        // 随手问（0.3.2 起）：元数据 + 消息；带图时附照片字节
+        val free = JSONArray()
+        for (c in freeChats) {
+            val o = FreeChat.toJson(c, dao.chatFor(c.id))
+            if (includeImages) {
+                val b = c.image?.let { java.io.File(it) }?.takeIf { it.exists() }?.readBytes()
+                    ?: c.imageDriveId?.let { did -> driveToken()?.let { t -> runCatching { driveApi(t).download(did) }.getOrNull() } }
+                if (b != null) o.put("imageData", Base64.encodeToString(b, Base64.NO_WRAP))
+            }
+            free.put(o)
+        }
         JSONObject().put("app", "cuotiben").put("version", Codec.VERSION).put("exportedAt", System.currentTimeMillis())
-            .put("questions", arr).toString(1).toByteArray()
+            .put("questions", arr).put("freeChats", free).toString(1).toByteArray()
     }
 
     /** 导入：按 updatedAt 后写为准合并。返回 (新增或更新, 跳过)。 */
@@ -1070,6 +1183,18 @@ class Repo(private val ctx: Context) {
             dao.replaceWithLogs(imported, dec.logs)
             dec.chat?.let { dao.replaceChat(q.id, it) }
             adoptSubject(imported)
+            n++
+        }
+        val free = root.optJSONArray("freeChats") ?: JSONArray()
+        for (i in 0 until free.length()) {
+            val o = free.getJSONObject(i)
+            val (r, msgs) = runCatching { FreeChat.fromJson(o) }.getOrNull() ?: continue
+            if (!FreeChat.isFree(r.id)) continue
+            val local = allFreeChats.firstOrNull { it.id == r.id }
+            if (local != null && local.updatedAt >= r.updatedAt) { skip++; continue }
+            val bytes = o.optString("imageData").takeIf { it.isNotEmpty() }?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() }
+            // 有照片字节的按「待上传」处理（云端 id 可能属于别的账号）
+            applyFree(r.copy(dirty = true, driveFileId = local?.driveFileId, imageDriveId = if (bytes != null) null else r.imageDriveId), msgs, bytes, drive = null)
             n++
         }
         requestSync()
