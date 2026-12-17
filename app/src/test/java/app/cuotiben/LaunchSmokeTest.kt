@@ -117,7 +117,7 @@ class LaunchSmokeTest {
         }
         val before = runBlocking { app.repo.dao.all().size }
         push(Route.Edit(null, listOf(shot.path)))
-        compose.waitUntil(5000) { has("用这张") }
+        compose.waitUntil(5000) { has("用这张") && !hasDesc("加载中") } // 图片读出来了按钮才可点
         assertTrue(hasDesc("旋转 90°"))
         compose.onNodeWithText("用这张").performClick()
         compose.waitUntil(5000) { !has("用这张") && hasDesc("移除题干") }

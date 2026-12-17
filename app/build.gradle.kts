@@ -44,6 +44,9 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "2g"
+                // 每个测试类单独一个 JVM：Compose 的全局快照管理器等静态状态不会被前一个测试类带坏
+                // （FeatureTest 里改设置会让后面 LaunchSmokeTest 的 Compose 永远等不到空闲）
+                it.forkEvery = 1
                 it.testLogging {
                     events("passed", "failed", "skipped", "standardOut", "standardError")
                     showStandardStreams = true

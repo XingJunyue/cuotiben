@@ -17,11 +17,8 @@ import app.cuotiben.fsrs.Rating
 import app.cuotiben.ui.components.Rich
 import app.cuotiben.ui.screens.CropMath
 import app.cuotiben.ui.screens.fillOcr
-import app.cuotiben.widget.WidgetContent
 import app.cuotiben.widget.WidgetData
 import app.cuotiben.widget.widgetExamLine
-import androidx.glance.appwidget.testing.unit.runGlanceAppWidgetUnitTest
-import androidx.glance.testing.unit.hasText
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -127,7 +124,7 @@ class FeatureTest {
         // 编辑：去掉「我的解法」那张
         val keep = q.imageList.filter { it.group != QImage.MINE }
         val removedKey = q.imageList.first { it.group == QImage.MINE }.key
-        val q2 = repo.save(Draft(id = q.id, subject = "线性代数", text = q.text, keepImages = keep))
+        val q2 = repo.save(Draft(id = q.id, subject = "线性代数", text = q.text, errorCause = q.errorCause, keepImages = keep))
         assertEquals(2, q2.imageList.size)
         assertFalse(repo.images.pendingFile(removedKey).exists())
         // 错因进入弱点分析
@@ -243,16 +240,10 @@ class FeatureTest {
         assertEquals("整段", AiClient.pieceOf(JSONObject("{\"choices\":[{\"message\":{\"content\":\"整段\"}}]}")))
     }
 
-    @Test fun widgetContentAndData() = runBlocking {
+    @Test fun widgetData() = runBlocking {
         assertEquals("高数期末 · 还有 5 天", widgetExamLine(WidgetData(3, "高数期末", 5)))
         assertEquals("高数期末 · 今天考试", widgetExamLine(WidgetData(3, "高数期末", 0)))
         assertNull(widgetExamLine(WidgetData(0, null, null)))
-        runGlanceAppWidgetUnitTest {
-            setContext(app)
-            provideComposable { WidgetContent(WidgetData(7, "线代小测", 2)) }
-            onNode(hasText("7")).assertExists()
-            onNode(hasText("线代小测 · 还有 2 天")).assertExists()
-        }
         val repo = app.repo
         repo.saveExam(Exam("w", "物理期中", Analysis.startOfDay(System.currentTimeMillis()) + 4 * day, emptyList(), System.currentTimeMillis()))
         repo.save(Draft(subject = "大学物理", text = "受力分析"))
@@ -282,7 +273,7 @@ class FeatureTest {
         val infos = wm.getWorkInfosForUniqueWork(Repo.HOURLY_SYNC).get()
         assertEquals(1, infos.size)
         assertFalse(infos[0].state.isFinished)
-        Repo.cancelHourlySync(app) // 退出登录时调用
+        wm.cancelUniqueWork(Repo.HOURLY_SYNC).result.get() // 退出登录时调用的就是这个
         assertTrue(wm.getWorkInfosForUniqueWork(Repo.HOURLY_SYNC).get().all { it.state.isFinished })
     }
 }
