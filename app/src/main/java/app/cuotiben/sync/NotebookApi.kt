@@ -14,7 +14,41 @@ interface NbApi {
     suspend fun findByName(displayName: String): String?
     suspend fun sourceCount(notebook: String): Int?
     suspend fun create(displayName: String): String
+    /** 上传一个文件来源，返回 source name（notebooks/…/sources/…）；接口没返回编号时抛错，不当成功。 */
     suspend fun addFile(notebook: String, title: String, bytes: ByteArray, mime: String): String
+    /** 读一个来源；不存在（被删了、不是这个账号的）返回 null。网络/服务出错照常抛出。 */
+    suspend fun getSource(name: String): NbSource?
+}
+
+/** 笔记本接口的回应不对（不是网络问题）：显示 [message] 给用户。 */
+class NbError(message: String) : Exception(message)
+
+/** 来源的处理状态：PROCESSING（笔记本还在读）、ACTIVE（可以问了）、FAILED（读不了，见 [error]）。 */
+data class NbSource(val name: String, val displayName: String, val state: String, val error: String = "") {
+    val notebook: String get() = notebookOf(name)
+    val ready: Boolean get() = state == ACTIVE || state.isEmpty() || state == "STATE_UNSPECIFIED"
+    val failed: Boolean get() = state == FAILED || state == "DELETING"
+    companion object {
+        const val PROCESSING = "PROCESSING"; const val ACTIVE = "ACTIVE"; const val FAILED = "FAILED"
+        /** notebooks/A/sources/B → notebooks/A；不是这种格式返回空串。 */
+        fun notebookOf(source: String): String =
+            Regex("^(notebooks/[^/]+)/sources/[^/]+$").find(source)?.groupValues?.get(1) ?: ""
+        fun isSourceName(s: String?): Boolean = s != null && notebookOf(s).isNotEmpty()
+
+        /** 解析 Source JSON（文档字段为 state；兼容 status / sourceState 等写法）。 */
+        fun parse(o: JSONObject): NbSource {
+            val st = listOf("state", "status", "sourceState", "processingState").firstNotNullOfOrNull { k -> o.optString(k).takeIf { it.isNotEmpty() } }
+                ?: o.optJSONObject("settings")?.optString("status")?.takeIf { it.isNotEmpty() } ?: ""
+            val norm = when (st.uppercase()) {
+                "ACTIVE", "READY", "SOURCE_STATUS_ENABLED", "COMPLETE", "COMPLETED", "DONE" -> ACTIVE
+                "PROCESSING", "PREPARING", "PENDING", "SOURCE_STATUS_PENDING", "IN_PROGRESS", "INGESTING" -> PROCESSING
+                "FAILED", "ERROR", "SOURCE_STATUS_ERROR" -> FAILED
+                else -> st.uppercase()
+            }
+            val err = o.optJSONObject("error")?.let { it.optString("message").ifEmpty { it.toString() } } ?: ""
+            return NbSource(o.optString("name"), o.optString("displayName", o.optString("display_name")), norm, err)
+        }
+    }
 }
 
 /**
@@ -114,6 +148,15 @@ class NotebookApi(private val token: String, private val project: String) : NbAp
             .addPart(bytes.toRequestBody(mime.toMediaType()))
             .build()
         val o = withBackoff { exec(Request.Builder().url("$uploadBase/$notebook/sources:upload?uploadType=multipart").post(body)) }
-        return o.optJSONObject("source")?.optString("name") ?: ""
+        // 文档：响应为 {"source": {...}}；兼容直接返回 Source 的写法
+        val name = (o.optJSONObject("source")?.optString("name") ?: "").ifEmpty { o.optString("name") }
+        if (!NbSource.isSourceName(name)) throw NbError("上传后笔记本没返回来源编号，这道题没算上传成功")
+        return name
+    }
+
+    override suspend fun getSource(name: String): NbSource? = try {
+        NbSource.parse(withBackoff { exec(Request.Builder().url("$base/$name").get()) })
+    } catch (e: HttpError) {
+        if (e.code == 404) null else throw e
     }
 }

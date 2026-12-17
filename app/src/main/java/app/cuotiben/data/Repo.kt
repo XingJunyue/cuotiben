@@ -532,17 +532,26 @@ class Repo(private val ctx: Context) {
         setMeta(subject, JSONObject(prefs.notebookMap).getString(subject), m.optInt("idx", 1), m.optInt("count") + 1)
     }
 
-    /** [subject] = 科目 id。 */
+    /** [subject] = 科目 id：这门科目「现在往里传」的那本（换本后不一定是某道题所在的那本）。 */
     fun notebookUrl(subject: String): String? {
         val name = JSONObject(prefs.notebookMap).optString(subject).takeIf { it.isNotEmpty() } ?: return null
-        return prefs.notebookUrlTemplate.replace("{id}", name.removePrefix("notebooks/"))
+        return notebookUrlOf(name)
+    }
+
+    /** 某本笔记本（notebooks/ID）的网页地址。 */
+    fun notebookUrlOf(notebook: String): String = prefs.notebookUrlTemplate.replace("{id}", notebook.removePrefix("notebooks/"))
+
+    /** 笔记本被删了（404）：只忘掉这门科目的映射，下次重新找/建。 */
+    private fun forgetNotebook(subject: String) {
+        prefs.notebookMap = JSONObject(prefs.notebookMap).apply { remove(subject) }.toString()
+        prefs.notebookMeta = JSONObject(prefs.notebookMeta).apply { remove(subject) }.toString()
     }
 
     private fun notebookHome(): String =
         prefs.notebookUrlTemplate.substringBefore("/notebook/{id}").substringBefore("{id}").trimEnd('/').ifEmpty { "https://notebook.google.com" }
 
     fun markdown(q: Question): String = buildString {
-        append("# 错题 No.${q.serial} · ${q.subject}\n\n")
+        append("# 错题 No. ${q.serial} · ${q.subject}\n\n")
         append("记录日期：${day(q.createdAt)}\n\n")
         if (q.text.isNotBlank()) append("## 题目\n${q.text}\n\n") else append("## 题目\n（见同名图片来源）\n\n")
         if (q.wrongAnswer.isNotBlank()) append("## 我的错解\n${q.wrongAnswer}\n\n")
@@ -578,19 +587,27 @@ class Repo(private val ctx: Context) {
                 val title = "${subjectById(s)?.name ?: qs.first().subject} 错题 ${day(System.currentTimeMillis())} (${qs.size}题)" + if (revised.isNotEmpty()) " · ${revised.size}题修订" else ""
                 val pdf = notebookPdf(qs, title, revised, imgs)
                 val src = try { api.addFile(nb, title, pdf, "application/pdf") } catch (e: HttpError) {
-                    // 笔记本来源满了：标满、换下一本再传一次
-                    if (e.code == 429 || e.code >= 500 || !e.body.contains("limit", ignoreCase = true)) throw e
-                    val m = meta(s); setMeta(s, nb, m.optInt("idx", 1), NB_ROTATE_AT)
-                    nb = ensureNotebook(api, s)
+                    if (e.code == 404) {
+                        // 映射里的笔记本被删了：只忘掉这门科目的，找/建一本再传一次
+                        forgetNotebook(s)
+                        nb = ensureNotebook(api, s)
+                    } else {
+                        // 笔记本来源满了：标满、换下一本再传一次
+                        if (e.code == 429 || e.code >= 500 || !e.body.contains("limit", ignoreCase = true)) throw e
+                        val m = meta(s); setMeta(s, nb, m.optInt("idx", 1), NB_ROTATE_AT)
+                        nb = ensureNotebook(api, s)
+                    }
                     api.addFile(nb, title, pdf, "application/pdf")
                 }
+                // 没拿到来源编号就不算传上去（NotebookApi 会抛 NbError；假接口/旧接口返回空时这里兜底）
+                if (!NbSource.isSourceName(src)) throw NbError("上传后笔记本没返回来源编号，这道题没算上传成功")
                 bumpCount(s)
                 for (q in qs) {
                     q.imageList.filter { it.uploaded }.forEach { images.pendingFile(it.key).delete() }
                     val latest = dao.get(q.id) ?: continue
                     // 上传途中内容又被改过：留在队列，下一批作为修订。只比内容——Drive 同步改图片的上传状态（driveId/uploaded）不算修改
                     val editedMeanwhile = notebookContentChanged(q, latest)
-                    dao.setNotebookState(q.id, editedMeanwhile, src.ifEmpty { "ok" })
+                    dao.setNotebookState(q.id, editedMeanwhile, src)
                 }
             }
             prefs.notebookError = ""
@@ -599,6 +616,8 @@ class Repo(private val ctx: Context) {
             if (e.code == 404) { prefs.notebookMap = "{}"; prefs.notebookMeta = "{}" } // 笔记本被删了：下次重建
             prefs.notebookError = "笔记本：" + e.friendly()
             e.code == 429 || e.code >= 500
+        } catch (e: NbError) {
+            prefs.notebookError = "笔记本：" + e.message; false
         } catch (e: java.io.IOException) {
             prefs.notebookError = "笔记本：网络不可用，稍后自动重试"; true
         }
@@ -610,40 +629,110 @@ class Repo(private val ctx: Context) {
 
     class Ask(val prompt: String, val url: String, val message: String, val needAuth: Boolean = false, val busy: Boolean = false)
 
-    fun askPrompt(q: Question): String = buildString {
-        append("请根据笔记本来源中的错题 No.${q.serial}（${q.subject}），帮我：\n")
-        append("1. 指出我的错解错在哪里；2. 给出正确思路与关键步骤；3. 总结考查的知识点和易错点。\n\n")
+    /**
+     * 提示词：点名来源标题（笔记本里显示的名字）和 PDF 每页抬头印的「No. N  科目」，并附上整道题——
+     * 笔记本没检索到这一页时也能照着答。
+     */
+    fun askPrompt(q: Question, sourceTitle: String? = null): String = buildString {
+        val head = "No. ${q.serial}  ${q.subject}".trim()
+        if (!sourceTitle.isNullOrBlank()) append("请看笔记本来源「$sourceTitle」里抬头印着「$head」的那一页（错题 No. ${q.serial}），帮我：\n")
+        else append("请在笔记本来源里找抬头印着「$head」的那一页（错题 No. ${q.serial}），帮我：\n")
+        append("1. 指出我的错解错在哪里；2. 给出正确思路与关键步骤；3. 总结考查的知识点和易错点。\n")
+        append("如果来源里没找到这一页，就以下面附的题目内容为准：\n\n")
         append(markdown(q))
     }
 
+    /** 上传后等笔记本读完来源（测试里调短）。 */
+    internal var nbPollEveryMs = 3_000L
+    internal var nbPollTimeoutMs = 60_000L
+
     /**
-     * 「问助手」：记住这道题（供分享回来时挂接）；把这道题（及该学科排队的题）立刻传进学科笔记本——
-     * 没有笔记本就先建——然后返回该笔记本的网页地址。
+     * 等来源处理完：ACTIVE / FAILED 就返回；超时返回最后一次看到的状态（多半是 PROCESSING）；
+     * 来源不见了返回 null；网络出错返回 [last]。
      */
-    suspend fun askAssistant(q: Question): Ask = withContext(Dispatchers.IO) {
-        if (!askingIds.add(q.id)) return@withContext Ask(askPrompt(q), "", "正在上传这道题，稍等…", busy = true)
-        try { askOnce(q) } finally { askingIds.remove(q.id) }
+    private suspend fun waitForSource(api: NbApi, last: NbSource, progress: suspend (String) -> Unit): NbSource? {
+        var cur: NbSource = last
+        if (cur.ready || cur.failed) return cur
+        progress("笔记本正在读这道题…")
+        val deadline = System.currentTimeMillis() + nbPollTimeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            delay(nbPollEveryMs)
+            cur = try { api.getSource(cur.name) ?: return null } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; return cur }
+            if (cur.ready || cur.failed) return cur
+        }
+        return cur
     }
 
-    private suspend fun askOnce(q: Question): Ask {
+    /**
+     * 「问助手」：记住这道题（供分享回来时挂接）；确认这道题真的在笔记本里（没有就传），等笔记本读完，
+     * 返回这道题所在那本笔记本的网页地址。[progress] 报进度（「正在把题放进笔记本…」「笔记本正在读这道题…」）。
+     */
+    suspend fun askAssistant(q: Question, progress: suspend (String) -> Unit = {}): Ask = withContext(Dispatchers.IO) {
+        if (!askingIds.add(q.id)) return@withContext Ask(askPrompt(q), "", "正在上传这道题，稍等…", busy = true)
+        try { askOnce(q, progress) } finally { askingIds.remove(q.id) }
+    }
+
+    private suspend fun askOnce(q: Question, progress: suspend (String) -> Unit): Ask {
         prefs.lastAskId = q.id
-        val prompt = askPrompt(q)
-        if (!prefs.notebookAuthorized) return Ask(prompt, notebookHome(), "提示词已复制；先授权笔记本，授权后再点一次「问助手」", needAuth = true)
+        if (!prefs.notebookAuthorized) return Ask(askPrompt(q), notebookHome(), "提示词已复制；先授权笔记本，授权后再点一次「问助手」", needAuth = true)
         val cur = dao.get(q.id) ?: q
         val sid = cur.subjectId.ifEmpty { ensureSubject(cur.subject).id }
-        // 已经在笔记本里、也没改过：什么都不传，直接打开笔记本
-        if (cur.notebookSource != null && !cur.notebookPending) {
-            val known = notebookUrl(sid)
-            if (known != null) return Ask(prompt, known, "这道题已在笔记本里，提示词已复制")
-        }
-        // 只在本机笔记本映射丢了（笔记本被删）时才把已上传的题重新排队
-        if (!cur.notebookPending) dao.setNotebookState(cur.id, true, cur.notebookSource)
+        val api = notebookApi()
+            ?: return Ask(askPrompt(cur), notebookHome(), "提示词已复制；笔记本需要重新授权（在「我的」里点一下授权）", needAuth = true)
+
+        // 记着「已在笔记本里」：先到笔记本里核实（记录可能来自别的手机/备份、旧版的 "ok"、或笔记本已删/已换本）
+        var note = ""
+        val known = cur.notebookSource
+        if (known != null && !cur.notebookPending) {
+            if (NbSource.isSourceName(known)) {
+                val info = try { api.getSource(known) } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    // 核实不了（网络/授权）：不重复上传，打开记录里那本
+                    return Ask(askPrompt(cur), notebookUrlOf(NbSource.notebookOf(known)), "提示词已复制；暂时没法确认这道题还在笔记本里（${(e as? HttpError)?.friendly() ?: "网络不可用"}），先打开它所在的笔记本")
+                }
+                when {
+                    info == null -> note = "笔记本里找不到这道题了，已重新上传。"
+                    info.failed -> note = "上次笔记本没读成这道题，已重新上传。"
+                    else -> {
+                        val r = waitForSource(api, info, progress)
+                        val url = notebookUrlOf(info.notebook)
+                        return when {
+                            r == null -> Ask(askPrompt(cur), url, "提示词已复制；这道题在笔记本里的来源刚刚不见了，再点一次会重新上传").also { dao.setNotebookState(cur.id, true, null) }
+                            r.failed -> Ask(askPrompt(cur, r.displayName), url, "提示词已复制；笔记本没读成这道题（${r.error.ifEmpty { "处理失败" }}），已排队重传，可以先把提示词贴进去问").also { dao.setNotebookState(cur.id, true, null) }
+                            r.ready -> Ask(askPrompt(cur, r.displayName), url, "这道题已在笔记本里，提示词已复制")
+                            else -> Ask(askPrompt(cur, r.displayName), url, "提示词已复制；笔记本还在读这道题，可能要再等一分钟才问得到")
+                        }
+                    }
+                }
+            }
+            // 走到这里：来源不见了 / 读失败了 / 旧版记的 "ok" 之类核实不了 → 重新排队上传
+            dao.setNotebookState(cur.id, true, null)
+        } else if (!cur.notebookPending) dao.setNotebookState(cur.id, true, cur.notebookSource)
+
+        progress("正在把题放进笔记本…")
+        val before = dao.get(cur.id)?.notebookSource
         flushNotebook(sid)
-        val url = notebookUrl(sid)
+        val after = dao.get(cur.id) ?: cur
+        val src = after.notebookSource
+        // 这次真的传上去了 = 拿到了一个新的来源编号
+        val uploaded = NbSource.isSourceName(src) && src != before
+        if (!uploaded || src == null) {
+            val url = notebookUrl(sid)
+            val why = prefs.notebookError.ifEmpty { "未知原因" }
+            return if (url == null) Ask(askPrompt(after), notebookHome(), "提示词已复制；笔记本没建成（$why），先打开首页")
+            else Ask(askPrompt(after), url, "提示词已复制；这道题还没传上去：$why")
+        }
+        val url = notebookUrlOf(NbSource.notebookOf(src))
+        val first = try { api.getSource(src) } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; null }
+            ?: NbSource(src, "", NbSource.PROCESSING)
+        val r = waitForSource(api, first, progress) ?: first
         return when {
-            url == null -> Ask(prompt, notebookHome(), "提示词已复制；笔记本没建成（${prefs.notebookError.ifEmpty { "未知原因" }}），先打开首页")
-            prefs.notebookError.isNotEmpty() -> Ask(prompt, url, "提示词已复制；这道题还没传上去：${prefs.notebookError}")
-            else -> Ask(prompt, url, "提示词已复制，粘贴到对话框即可")
+            r.failed -> {
+                dao.setNotebookState(cur.id, true, null)
+                Ask(askPrompt(after, r.displayName), url, "提示词已复制；传上去了，但笔记本没读成这道题（${r.error.ifEmpty { "处理失败" }}），已排队重传。可以先把提示词贴进去问（里面带着整道题）")
+            }
+            r.ready -> Ask(askPrompt(after, r.displayName), url, note + "已放进笔记本，提示词已复制，粘贴到对话框即可")
+            else -> Ask(askPrompt(after, r.displayName), url, note + "已传上去，笔记本还在读这道题，可能要等一分钟再问；提示词已复制")
         }
     }
 

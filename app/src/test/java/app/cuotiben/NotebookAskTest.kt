@@ -8,6 +8,7 @@ import app.cuotiben.data.QImage
 import app.cuotiben.data.Question
 import app.cuotiben.data.Repo
 import app.cuotiben.sync.NbApi
+import app.cuotiben.sync.NbSource
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -39,6 +40,10 @@ class NotebookAskTest {
             during()
             uploads += title
             return "$notebook/sources/s${uploads.size}"
+        }
+        override suspend fun getSource(name: String): NbSource? {
+            val n = name.substringAfterLast("/sources/s").toIntOrNull() ?: return null
+            return if (n in 1..uploads.size) NbSource(name, uploads[n - 1], NbSource.ACTIVE) else null
         }
     }
 

@@ -73,6 +73,7 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
     var chat by remember { mutableStateOf(openChat) }
     var chatAuto by remember { mutableStateOf(autoAsk) }
     var asking by remember { mutableStateOf(false) }
+    var askStatus by remember { mutableStateOf("") }
     var tagBusy by remember { mutableStateOf(false) }
     val now = System.currentTimeMillis()
     val eod = Analysis.startOfDay(now) + Fsrs.DAY
@@ -82,11 +83,15 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
         if (asking) return
         nav.copy(repo.askPrompt(q))
         asking = true
-        nav.say(if (q.notebookSource != null && !q.notebookPending) "提示词已复制，正在打开笔记本…" else "提示词已复制，正在把这道题放进笔记本…")
+        askStatus = if (q.notebookSource != null && !q.notebookPending) "正在确认这道题在笔记本里…" else "正在把题放进笔记本…"
+        nav.say("提示词已复制，$askStatus")
         scope.launch {
-            val r = runCatching { repo.askAssistant(q) }.getOrNull()
-            asking = false
+            val r = runCatching {
+                repo.askAssistant(q) { p -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { if (p != askStatus) { askStatus = p; nav.say(p) } } }
+            }.getOrNull()
+            asking = false; askStatus = ""
             if (r == null) { nav.say("笔记本暂时连不上，提示词已复制"); return@launch }
+            if (!r.busy) nav.copy(r.prompt) // 带上来源标题的提示词
             nav.say(r.message)
             if (r.busy) return@launch
             if (r.needAuth) nav.authorizeNotebook() else nav.openUrl(r.url)
@@ -173,7 +178,7 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
             val chatCount by repo.chat(q.id).collectAsState(initial = emptyList())
             PrimaryButton(if (chatCount.isEmpty()) "问助手" else "接着问助手（已聊 ${chatCount.size} 条）") { chatAuto = true; chat = true }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                if (nbOn) TextLink(if (asking) "正在打开笔记本…" else "在笔记本里问") { askNotebook() }
+                if (nbOn) TextLink(if (asking) askStatus.ifEmpty { "正在打开笔记本…" } else "在笔记本里问") { askNotebook() }
                 TextLink("编辑") { nav.push(Route.Edit(q.id)) }
                 TextLink("现在复习") { nav.push(Route.Review(ReviewMode.Single(q.id))) }
             }
