@@ -41,7 +41,7 @@ fun ReviewTab() {
     val logs by repo.logs.collectAsState(initial = emptyList())
     val list = qs
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(todayCaps(), "复习") { RoundKey(Glyph.Flag, "考前模式") { nav.push(Route.Exam) } }
+        ScreenHeader(todayCaps(), "复习") { RoundKey(Glyph.Flag, "考前冲刺") { nav.push(Route.Exam) } }
         if (list == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() } } else {
             val now = remember(list, logs) { System.currentTimeMillis() }
             val t = remember(list, logs) { Analysis.today(list, logs, now) }
@@ -54,12 +54,16 @@ fun ReviewTab() {
                 item {
                     Spacer(Modifier.height(Space.s10))
                     when {
-                        list.isEmpty() -> NoteCard("还没开始", "错题本还是空的。先去「错题」记几道，明天这里就有复习了。")
+                        list.isEmpty() -> {
+                            NoteCard("还没开始", "错题本还是空的。拍下一道做错的题，明天这里就会提醒你复习。")
+                            Spacer(Modifier.height(Space.s26))
+                            PrimaryButton("拍第一道错题") { nav.tab = 0; nav.push(Route.Edit(null, camera = true)) }
+                        }
                         plan != null -> {
                             ExamHero(plan) { if (plan.queue.isNotEmpty()) nav.push(Route.Review(ReviewMode.Exam)) }
                             Spacer(Modifier.height(Space.s20))
                             if (plan.queue.isNotEmpty()) PrimaryButton("开始今天的冲刺") { nav.push(Route.Review(ReviewMode.Exam)) }
-                            else NoteCard("今日完成", "今天的冲刺目标达成了。明天继续，考前每道题都会过一遍。", pencil = false)
+                            else NoteCard("今天完成", "今天的冲刺目标达成了。明天继续，考前每道题都会过一遍。", pencil = false)
                         }
                         t.dueNow > 0 -> {
                             DueHero(list.filter { it.due <= now }.minBy { it.due }, t) { nav.push(Route.Review(ReviewMode.Due)) }
@@ -68,11 +72,12 @@ fun ReviewTab() {
                         }
                         else -> {
                             val next = list.minByOrNull { it.due }
-                            NoteCard("今日完成", "今天的错题都复习完了。" + (next?.let { "下一题${relDue(it.due).removeSuffix("到期")}到期。" } ?: ""))
+                            NoteCard("今天完成", "今天要复习的都做完了。" + (next?.let { "下一道${relDue(it.due).removeSuffix("到期")}要复习。" } ?: ""))
                         }
                     }
                     Spacer(Modifier.height(Space.s20))
-                    FigureStrip(listOf("${t.dueToday}" to "今日到期", "${t.reviewedToday}" to "今日已复习", (t.retention?.let { "$it%" } ?: "—") to "记忆保持率"))
+                    FigureStrip(listOf("${t.dueToday}" to "今天要复习", "${t.reviewedToday}" to "今天已复习", (t.retention?.let { "$it%" } ?: "—") to "记得的比例"))
+                    if (plan == null && list.isNotEmpty()) SettingRow("快考试了？", "加上考试日期，每天自动排好考前要过的题") { nav.push(Route.Exam) }
                     if (upcoming.isNotEmpty()) SectionHead("接下来一周", "${upcoming.size} 题")
                 }
                 items(upcoming, key = { it.id }) { q ->
@@ -100,7 +105,7 @@ private fun StepRow(q: Question, mark: Mark, last: Boolean, onClick: () -> Unit)
             HText(q.title, Type.rowTitle, color = if (mark == Mark.Todo) c.secondary else c.ink, maxLines = 1)
             HText("${q.subject} · No. ${q.serial}", Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary, maxLines = 1)
         }
-        HText(if (mark == Mark.Done) "已复习" else relDue(q.due), Type.meta, color = c.secondary, modifier = Modifier.align(Alignment.CenterVertically))
+        HText(if (mark == Mark.Done) "已复习" else relDue(q.due).replace("到期", "复习"), Type.meta, color = c.secondary, modifier = Modifier.align(Alignment.CenterVertically))
     }
 }
 
@@ -117,7 +122,7 @@ fun ReviewSession(mode: ReviewMode) {
     val requeued = remember { mutableSetOf<String>() }
     val title = when (mode) {
         ReviewMode.Due -> "今日复习"; ReviewMode.Exam -> "考前冲刺"
-        is ReviewMode.Filter -> "专项 · ${mode.key}"; is ReviewMode.Single -> "单题复习"
+        is ReviewMode.Filter -> "专项练习 · ${mode.key}"; is ReviewMode.Single -> "复习这道题"
     }
 
     LaunchedEffect(Unit) {
@@ -135,6 +140,8 @@ fun ReviewSession(mode: ReviewMode) {
     val currentId = queue.getOrNull(idx)
     val q by remember(currentId) { if (currentId == null) kotlinx.coroutines.flow.flowOf(null) else repo.question(currentId) }.collectAsState(initial = null)
 
+    var ask by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         DetailHeader(title, { nav.pop() }, Glyph.Close)
         if (!ready) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingDots() } } else {
@@ -147,9 +154,9 @@ fun ReviewSession(mode: ReviewMode) {
                 Column(Modifier.fillMaxSize().padding(horizontal = Space.margin), verticalArrangement = Arrangement.Center) {
                     Doodle(Art.Leaf, Modifier.size(Size.doodle * 2).align(Alignment.CenterHorizontally), tilt = Size.doodleTilt / 3)
                     Spacer(Modifier.height(Space.s20))
-                    FigureStrip(listOf("${queue.distinct().size}" to "本轮题目", "$againCount" to "重来次数", "${queue.size}" to "共翻牌"))
+                    FigureStrip(listOf("${queue.distinct().size}" to "这轮题目", "$againCount" to "不会的次数", "${queue.size}" to "一共看了"))
                     Spacer(Modifier.height(Space.s26))
-                    NoteCard("这一轮完成", if (againCount == 0) "一题没错，漂亮。" else "重来过的题，过几分钟会再到期，别担心。", pencil = false)
+                    NoteCard("这一轮完成", if (againCount == 0) "一题没错，漂亮。" else "不会的题过几分钟会再出现一次，别担心。", pencil = false)
                     Spacer(Modifier.height(Space.s26))
                     PrimaryButton("完成") { nav.pop() }
                 }
@@ -173,11 +180,16 @@ fun ReviewSession(mode: ReviewMode) {
             }
             val cur = q
             Column(Modifier.padding(horizontal = Space.margin).navigationBarsPadding().padding(bottom = Space.s12, top = Space.s10)) {
-                if (!revealed || cur == null) PrimaryButton("显示答案", enabled = cur != null) { revealed = true }
+                if (!revealed || cur == null) {
+                    HText("先自己想一想，再看答案", Type.aside, color = c.secondary, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = Space.s7))
+                    PrimaryButton("看答案", enabled = cur != null) { revealed = true }
+                }
                 else {
                     val preview = remember(cur.id, cur.updatedAt) { repo.fsrs.preview(cur.card, System.currentTimeMillis()) }
+                    TextLink("没看懂？问助手讲讲", Modifier.align(Alignment.CenterHorizontally)) { ask = true }
+                    HText("这次做得怎么样？下面是下次复习的时间", Type.aside, color = c.secondary, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = Space.s7))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s10)) {
-                        listOf(Rating.Again to "重来", Rating.Hard to "困难", Rating.Good to "良好", Rating.Easy to "简单").forEach { (r, label) ->
+                        listOf(Rating.Again to "不会", Rating.Hard to "模糊", Rating.Good to "会了", Rating.Easy to "很熟").forEach { (r, label) ->
                             RatingKey(label, formatInterval(preview[r] ?: 0), r == Rating.Good, Modifier.weight(1f)) {
                                 scope.launch {
                                     repo.review(cur.id, r)
@@ -191,6 +203,9 @@ fun ReviewSession(mode: ReviewMode) {
             }
             }
         }
+    }
+    // 复习中没看懂：就地问助手（盖在复习上，关掉接着评分）
+    q?.let { cur -> ChatSheet(cur, ask, autoStart = true) { ask = false } }
     }
 }
 

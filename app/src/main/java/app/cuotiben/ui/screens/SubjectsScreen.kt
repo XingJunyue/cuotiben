@@ -40,7 +40,7 @@ fun SubjectsScreen() {
     }
 
     Column(Modifier.fillMaxSize()) {
-        DetailHeader("科目管理", { nav.pop() })
+        DetailHeader("科目", { nav.pop() })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.margin).imePadding()) {
             HText("点名字改名；箭头调整顺序（记错题时按这个顺序排）。改名不会影响已上传的笔记本。", Type.aside, color = c.secondary)
             SectionHead("我的科目", "${subjects.size} 门")
@@ -137,7 +137,7 @@ fun SubjectSetupOverlay() {
                 HText("欢迎", Type.caps, color = c.secondary)
                 HText("这学期有哪些课？", Type.screenTitle)
                 Spacer(Modifier.height(Space.s7))
-                HText("勾上要记错题的课。以后可以在「我的 › 科目管理」里随时增删、改名、排序。", Type.aside, color = c.secondary)
+                HText("勾上要记错题的课。以后在「我的 › 科目」里随时增删、改名、排序。", Type.aside, color = c.secondary)
                 Spacer(Modifier.height(Space.s14))
                 Subjects.universityPresets.forEach { name ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -150,10 +150,11 @@ fun SubjectSetupOverlay() {
                 Spacer(Modifier.height(Space.s14))
             }
             Column(Modifier.padding(horizontal = Space.margin).padding(bottom = Space.s12)) {
-                if (!canGo) HText("至少选一门", Type.aside, color = c.secondary, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = Space.s7))
+                if (!canGo) HText("勾上至少一门，或者先跳过", Type.aside, color = c.secondary, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = Space.s7))
                 PrimaryButton("开始使用", enabled = canGo) {
                     repo.completeSubjectSetup(Subjects.universityPresets.filter { it in picked } + extras)
                 }
+                TextLink("先跳过，以后再加", Modifier.align(Alignment.CenterHorizontally)) { repo.completeSubjectSetup(emptyList()) }
             }
         }
     }

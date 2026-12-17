@@ -103,5 +103,7 @@ class ScreenshotTest {
         nav { it.nav.pop() }
         nav { it.nav.push(Route.Subjects) }; shot("25-subjects")
         nav { it.nav.pop() }
+        nav { it.nav.push(Route.Settings("ai")) }; shot("26-settings-ai")
+        nav { it.nav.pop() }
     }
 }

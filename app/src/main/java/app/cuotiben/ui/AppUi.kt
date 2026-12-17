@@ -31,14 +31,16 @@ sealed interface ReviewMode {
 }
 
 sealed interface Route {
-    /** [shared] = 分享进来的图片文件路径，打开就进裁剪。 */
-    data class Edit(val id: String?, val shared: List<String> = emptyList()) : Route
+    /** [shared] = 分享进来的图片文件路径，打开就进裁剪；[camera] = 打开就拍照（首页「拍错题」）。 */
+    data class Edit(val id: String?, val shared: List<String> = emptyList(), val camera: Boolean = false) : Route
     /** [chat] = 打开时直接拉起助手对话。 */
-    data class Detail(val id: String, val chat: Boolean = false) : Route
+    data class Detail(val id: String, val chat: Boolean = false, val autoAsk: Boolean = false) : Route
     data class Review(val mode: ReviewMode) : Route
     data class Export(val ids: List<String>?) : Route
     data object Exam : Route
     data object Subjects : Route
+    /** 「我的」里的二级设置页：[section] = ai / notebook / data。 */
+    data class Settings(val section: String) : Route
 }
 
 /** 极简导航：底部四栏 + 一摞全屏页面。 */
@@ -47,10 +49,17 @@ class Nav {
     val stack = mutableStateListOf<Route>()
     var flash by mutableStateOf<String?>(null)
     var flashSeq by mutableIntStateOf(0)
+    /** 当前提示上的「撤销」（没有就是 null）。 */
+    var flashUndo by mutableStateOf<(() -> Unit)?>(null)
+    var flashActionLabel by mutableStateOf("撤销")
     fun push(r: Route) { stack.add(r) }
     fun pop() { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
     fun replace(r: Route) { pop(); push(r) }
-    fun say(msg: String) { flash = msg; flashSeq++ }
+    fun say(msg: String) { flash = msg; flashUndo = null; flashSeq++ }
+    /** 带「撤销」的提示（删除等操作不再弹确认框，做完给 5 秒撤销）。 */
+    fun sayUndo(msg: String, undo: () -> Unit) { flash = msg; flashUndo = undo; flashActionLabel = "撤销"; flashSeq++ }
+    /** 带一个动作的提示（例如存完题「问助手」）。 */
+    fun sayAction(msg: String, label: String, action: () -> Unit) { flash = msg; flashUndo = action; flashActionLabel = label; flashSeq++ }
     // 由 MainActivity 注入的系统动作
     var signIn: () -> Unit = {}
     var signOut: () -> Unit = {}
@@ -114,12 +123,15 @@ fun DetailHeader(caps: String, onBack: () -> Unit, backGlyph: Glyph = Glyph.Back
     }
 }
 
-/** 底部轻提示：一张小贴纸，2.5 秒后自己走。 */
+/** 撤销窗口（毫秒）：删除在这之后才真正执行。 */
+const val UNDO_MS = 5000L
+
+/** 底部轻提示：一张小贴纸，2.5 秒后自己走；带「撤销」的停 5 秒。 */
 @Composable
 fun FlashHost(nav: Nav, modifier: Modifier = Modifier) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(nav.flashSeq) {
-        if (nav.flash != null) { visible = true; delay(2600); visible = false }
+        if (nav.flash != null) { visible = true; delay(if (nav.flashUndo != null) UNDO_MS else 2600); visible = false; nav.flashUndo = null }
     }
     val reduce = LocalReduceMotion.current
     AnimatedVisibility(
@@ -128,7 +140,14 @@ fun FlashHost(nav: Nav, modifier: Modifier = Modifier) {
         exit = if (reduce) fadeOut() else slideOutVertically { it } + fadeOut(),
     ) {
         Sticker(Modifier.padding(horizontal = Space.margin), tilt = -1.5f, radius = Size.rNote, pad = Space.s14) {
-            HText(nav.flash ?: "", Type.rowTitle.copy(fontSize = Type.tab.fontSize))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HText(nav.flash ?: "", Type.rowTitle.copy(fontSize = Type.tab.fontSize), modifier = Modifier.weight(1f, fill = false))
+                val undo = nav.flashUndo
+                if (undo != null) {
+                    Spacer(Modifier.width(Space.s16))
+                    TextLink(nav.flashActionLabel) { undo(); nav.flashUndo = null; visible = false }
+                }
+            }
         }
     }
 }

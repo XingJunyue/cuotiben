@@ -29,7 +29,7 @@ import app.cuotiben.ui.theme.*
 import kotlinx.coroutines.launch
 
 @Composable
-fun DetailScreen(id: String, openChat: Boolean = false) {
+fun DetailScreen(id: String, openChat: Boolean = false, autoAsk: Boolean = false) {
     val repo = LocalRepo.current; val nav = LocalNav.current
     val qn by repo.question(id).collectAsState(initial = null)
     var loadedOnce by remember { mutableStateOf(false) }
@@ -44,7 +44,7 @@ fun DetailScreen(id: String, openChat: Boolean = false) {
             }
         }
     } else {
-        DetailBody(q, openChat)
+        DetailBody(q, openChat, autoAsk)
     }
 }
 
@@ -63,19 +63,35 @@ fun rememberImages(q: Question): List<Pic> {
 }
 
 @Composable
-private fun DetailBody(q: Question, openChat: Boolean) {
+private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false) {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
     val scope = rememberCoroutineScope()
     val thumb = rememberThumb(q)
     val pics = rememberImages(q)
     var menu by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<Int?>(null) }
     var chat by remember { mutableStateOf(openChat) }
+    var chatAuto by remember { mutableStateOf(autoAsk) }
     var asking by remember { mutableStateOf(false) }
     var tagBusy by remember { mutableStateOf(false) }
     val now = System.currentTimeMillis()
     val eod = Analysis.startOfDay(now) + Fsrs.DAY
+
+    /** 笔记本里问：复制提示词；这道题不在笔记本里（或改过）才上传，然后打开笔记本。连点只走一次。 */
+    fun askNotebook() {
+        if (asking) return
+        nav.copy(repo.askPrompt(q))
+        asking = true
+        nav.say(if (q.notebookSource != null && !q.notebookPending) "提示词已复制，正在打开笔记本…" else "提示词已复制，正在把这道题放进笔记本…")
+        scope.launch {
+            val r = runCatching { repo.askAssistant(q) }.getOrNull()
+            asking = false
+            if (r == null) { nav.say("笔记本暂时连不上，提示词已复制"); return@launch }
+            nav.say(r.message)
+            if (r.busy) return@launch
+            if (r.needAuth) nav.authorizeNotebook() else nav.openUrl(r.url)
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -84,13 +100,21 @@ private fun DetailBody(q: Question, openChat: Boolean) {
                 RoundKey(Glyph.More, "更多") { menu = true }
                 DropdownMenu(menu, { menu = false }, Modifier.background(c.sticker)) {
                     DropdownMenuItem({ HText("编辑", Type.rowTitle) }, { menu = false; nav.push(Route.Edit(q.id)) })
-                    DropdownMenuItem({ HText("单题复习", Type.rowTitle) }, { menu = false; nav.push(Route.Review(ReviewMode.Single(q.id))) })
-                    DropdownMenuItem({ HText(if (q.archived) "取消归档" else "标记已掌握", Type.rowTitle) }, {
+                    DropdownMenuItem({ HText("现在复习这道", Type.rowTitle) }, { menu = false; nav.push(Route.Review(ReviewMode.Single(q.id))) })
+                    DropdownMenuItem({ HText(if (q.archived) "放回复习" else "已经掌握了", Type.rowTitle) }, {
                         menu = false
-                        scope.launch { repo.setArchived(q.id, !q.archived); nav.say(if (q.archived) "已放回复习" else "已归档，不再出现在列表和复习里") }
+                        val was = q.archived
+                        scope.launch { repo.setArchived(q.id, !was) }
+                        if (was) nav.say("已放回复习") else nav.sayUndo("已收起，不再出现在列表和复习里") { scope.launch { repo.setArchived(q.id, false) } }
                     })
                     DropdownMenuItem({ HText("导出 PDF", Type.rowTitle) }, { menu = false; nav.push(Route.Export(listOf(q.id))) })
-                    DropdownMenuItem({ HText("删除", Type.rowTitle, color = c.error) }, { menu = false; confirmDelete = true })
+                    DropdownMenuItem({ HText("删除", Type.rowTitle, color = c.error) }, {
+                        menu = false
+                        // 不弹确认框：先藏起来、给 5 秒撤销，过了才真正删除
+                        val undo = repo.deleteWithUndo(q.id, UNDO_MS)
+                        nav.pop()
+                        nav.sayUndo("已删除 No. ${q.serial}", undo)
+                    })
                 }
             }
         }
@@ -109,8 +133,8 @@ private fun DetailBody(q: Question, openChat: Boolean) {
                     val sub = (q.knowledgeList + q.tagList).joinToString(" · ")
                     if (sub.isNotEmpty()) { Spacer(Modifier.height(Space.xs)); HText(sub, Type.aside, color = c.secondary, maxLines = 2) }
                     Spacer(Modifier.height(Space.s10))
-                    if (q.archived) StatusPill("已归档", Glyph.Check)
-                    else if (q.due < eod) StatusPill(if (q.due <= now) "现在到期" else "今天到期")
+                    if (q.archived) StatusPill("已掌握", Glyph.Check)
+                    else if (q.due < eod) StatusPill("今天要复习")
                 }
             }
             val aiNote = repo.aiNotes[q.id]
@@ -142,29 +166,21 @@ private fun DetailBody(q: Question, openChat: Boolean) {
                 }
             }
             Spacer(Modifier.height(Space.s20))
-            FigureStrip(listOf("${q.reps}" to "复习次数", "${q.lapses}" to "遗忘次数", (if (q.reps == 0) "—" else "%.1f".format(q.difficulty)) to "难度"))
-            Spacer(Modifier.height(Space.s14))
+            FigureStrip(listOf("${q.reps}" to "复习次数", "${q.lapses}" to "忘记次数", (if (q.archived) "—" else relDue(q.due).removeSuffix("到期").ifEmpty { "今天" }) to "下次复习"))
+            Spacer(Modifier.height(Space.s20))
+            // 唯一的主操作：问助手（应用里的对话，聊过的接着聊）；笔记本是次要入口，开了才显示
+            val nbOn = repo.prefs.notebookEnabled
+            val chatCount by repo.chat(q.id).collectAsState(initial = emptyList())
+            PrimaryButton(if (chatCount.isEmpty()) "问助手" else "接着问助手（已聊 ${chatCount.size} 条）") { chatAuto = true; chat = true }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                RoundKey(Glyph.Ask, "问助手", label = "问助手") {
-                    if (asking) return@RoundKey
-                    nav.copy(repo.askPrompt(q))
-                    asking = true
-                    nav.say(if (q.notebookSource != null && !q.notebookPending) "提示词已复制，正在打开笔记本…" else "提示词已复制，正在把这道题放进笔记本…")
-                    scope.launch {
-                        val r = runCatching { repo.askAssistant(q) }.getOrNull()
-                        asking = false
-                        if (r == null) { nav.say("笔记本暂时连不上，提示词已复制"); return@launch }
-                        nav.say(r.message)
-                        if (r.busy) return@launch
-                        if (r.needAuth) nav.authorizeNotebook() else nav.openUrl(r.url)
-                    }
-                }
-                RoundKey(Glyph.Spark, "对话讲题", label = "对话") { chat = true }
-                RoundKey(Glyph.Edit, "编辑", label = "编辑") { nav.push(Route.Edit(q.id)) }
+                if (nbOn) TextLink(if (asking) "正在打开笔记本…" else "在笔记本里问") { askNotebook() }
+                TextLink("编辑") { nav.push(Route.Edit(q.id)) }
+                TextLink("现在复习") { nav.push(Route.Review(ReviewMode.Single(q.id))) }
             }
 
+
             // —— 错因（一行芯片，点一下切换）——
-            SectionHead("错因", if (q.causeList.isEmpty()) "未标" else null)
+            SectionHead("为什么错", if (q.causeList.isEmpty()) "点一下标上" else null)
             ChipRow(ErrorCause.all, q.causeList.toSet()) { cause -> scope.launch { repo.setCauses(q.id, ErrorCause.toggle(q.errorCause, cause)) } }
 
             // —— 图片：题干 / 我的解法 / 标准解答 分组 ——
@@ -208,23 +224,15 @@ private fun DetailBody(q: Question, openChat: Boolean) {
             if (q.assistant.isNotBlank()) { SectionHead("助手回答"); RichText(q.assistant) }
             Spacer(Modifier.height(Space.s26))
             HText(
-                "下次复习：" + (if (q.archived) "已归档" else relDue(q.due)) + (if (q.notebookPending) " · 笔记本待上传" else if (q.notebookSource != null) " · 已在笔记本" else "") + if (q.dirty) " · 待同步" else " · 已同步",
+                "下次复习：" + (if (q.archived) "已掌握" else relDue(q.due)) + (if (q.notebookPending) " · 笔记本待上传" else if (q.notebookSource != null) " · 已在笔记本" else "") + if (q.dirty) " · 待同步" else " · 已同步",
                 Type.caps, color = c.secondary,
             )
             Spacer(Modifier.height(Space.s26))
         }
     }
-    ChatSheet(q, chat) { chat = false }
+    ChatSheet(q, chat, autoStart = chatAuto, onNotebook = if (repo.prefs.notebookEnabled) ({ chat = false; askNotebook() }) else null) { chat = false; chatAuto = false }
     }
 
-    if (confirmDelete) AlertDialog(
-        onDismissRequest = { confirmDelete = false },
-        containerColor = c.sticker,
-        title = { HText("删除这道错题？", Type.section) },
-        text = { HText("会从云端一起删除，复习记录也会清掉。", Type.aside, color = c.secondary) },
-        confirmButton = { TextLink("删除", color = c.error) { confirmDelete = false; scope.launch { repo.delete(q.id); nav.say("已删除"); nav.pop() } } },
-        dismissButton = { TextLink("留着") { confirmDelete = false } },
-    )
     viewer?.let { start -> ImageViewer(pics.map { QImage.label(it.first.group) to it.second }, start) { viewer = null } }
 }
 

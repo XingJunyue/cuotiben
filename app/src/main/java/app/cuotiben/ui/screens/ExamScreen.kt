@@ -33,10 +33,10 @@ fun ExamScreen() {
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        DetailHeader("考前模式", { nav.pop() })
+        DetailHeader("考前冲刺", { nav.pop() })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.margin)) {
             HText(if (upcoming.isEmpty()) "在考试前，把每道错题过一遍" else "冲刺进行中", Type.detailTitle, maxLines = 2)
-            HText("每场考试前，范围内的错题至少过一遍；几场一起时越近的越先排。", Type.aside, color = c.secondary)
+            HText("加上考试日期和范围，每天自动排好今天要过的题；考前范围内的错题至少过一遍，几场一起时越近的越先排。", Type.aside, color = c.secondary)
             if (plan != null) {
                 Spacer(Modifier.height(Space.s20))
                 FigureStrip(listOf("${plan.target}" to "今日目标", "${plan.pool}" to "考试范围", (if (plan.daysLeft == 0) "今天" else "${plan.daysLeft} 天") to "最近一场"))
@@ -107,7 +107,9 @@ private fun ExamSheet(e: Exam?, onDismiss: () -> Unit) {
                 onDismiss()
             }
             if (!isNew) TextLink("删除这场考试", Modifier.align(Alignment.CenterHorizontally), color = c.error) {
-                repo.deleteExam(e!!.id); nav.say("已删除"); onDismiss()
+                val gone = e!!
+                repo.deleteExam(gone.id); onDismiss()
+                nav.sayUndo("已删除「${gone.name.ifBlank { "考试" }}」") { repo.saveExam(gone) }
             }
         }
     }

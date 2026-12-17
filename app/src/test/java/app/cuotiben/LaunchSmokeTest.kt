@@ -110,7 +110,7 @@ class LaunchSmokeTest {
         push(Route.Exam); waitText("添加考试", "考试页主按钮"); waitText("高数期末", "考试列表"); pop()
 
         val qid = runBlocking { app.repo.dao.all().first { it.subject == "高等数学" }.id }
-        push(Route.Detail(qid)); waitText("计算失误", "错因芯片"); waitDesc("对话讲题", "对话入口"); pop()
+        push(Route.Detail(qid)); waitText("计算失误", "错因芯片"); waitText("问助手", "问助手主按钮"); pop()
         push(Route.Detail(qid, chat = true)); waitText("开始讲解", "对话 sheet 应出来"); pop()
 
         // 分享进来一张截图：直接进裁剪
@@ -124,7 +124,7 @@ class LaunchSmokeTest {
         assertTrue(hasDesc("旋转 90°"))
         compose.onNodeWithText("用这张").performClick()
         compose.waitUntil(5000) { !has("用这张") && hasDesc("移除题干") }
-        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("保存这道题").performClick()
         compose.waitUntil(5000) { runBlocking { app.repo.dao.all().size } == before + 1 }
         compose.waitForIdle()
         val withImg = runBlocking { app.repo.dao.all().first { it.imageList.isNotEmpty() } }
@@ -139,10 +139,14 @@ class LaunchSmokeTest {
         waitText("搜题目、答案、笔记、标签", "搜索框")
         waitDesc("筛选", "筛选图标")
         compose.onNodeWithContentDescription("筛选").performClick(); compose.waitForIdle()
-        waitText("掌握状态", "筛选 sheet")
+        waitText("掌握情况", "筛选 sheet")
         compose.onAllNodesWithContentDescription("关闭").onFirst().performClick(); compose.waitForIdle()
-        assertFalse("筛选 sheet 应关上", has("掌握状态"))
-        compose.onNodeWithContentDescription("关闭搜索").performClick(); compose.waitForIdle()
+        assertFalse("筛选 sheet 应关上", has("掌握情况"))
+        waitDesc("拍错题", "首页拍错题按钮")
+        // 0.3 重设计：二级设置页、首页拍题入口（Robolectric 里没有相机，只要不崩）
+        for (sec in listOf("ai", "notebook", "data")) { push(Route.Settings(sec)); pop() }
+        push(Route.Edit(null, camera = true)); pop()
+        push(Route.Detail(qid, chat = true, autoAsk = false)); waitText("已带上", "对话 sheet 显示带了什么"); pop()
         cycleTabs("v020")
         Thread.sleep(500); compose.waitForIdle()
         val crash = CrashGuard.pending(app)

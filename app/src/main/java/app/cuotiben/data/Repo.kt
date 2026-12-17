@@ -57,9 +57,13 @@ class Repo(private val ctx: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncLock = Mutex()
 
-    val questions: Flow<List<Question>> = dao.observe()
+    /** 刚点了删除、还在撤销窗口里的题：界面上先藏起来，窗口过了才真正删除（同步会删云端图片，删了就回不来）。 */
+    private val hiddenIds = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
+    private val pendingDeletes = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    val questions: Flow<List<Question>> = kotlinx.coroutines.flow.combine(dao.observe(), hiddenIds) { l, h -> if (h.isEmpty()) l else l.filter { it.id !in h } }
     /** 未归档的题（复习、统计、首页用）。 */
-    val activeQuestions: Flow<List<Question>> = dao.observe().map { l -> l.filter { !it.archived } }
+    val activeQuestions: Flow<List<Question>> = questions.map { l -> l.filter { !it.archived } }
     val logs: Flow<List<ReviewLog>> = dao.observeLogs()
     fun question(id: String) = dao.observeOne(id)
     val notebookPendingCount = dao.observeNotebookPending()
@@ -273,6 +277,21 @@ class Repo(private val ctx: Context) {
             notebookPending = requeue || (fresh?.notebookPending ?: q.notebookPending),
             notebookSource = if (fresh != null) fresh.notebookSource else q.notebookSource,
         ))
+    }
+
+    /** 删除，但先给 [delayMs] 的撤销时间；返回撤销函数。应用在窗口内被杀掉 = 没删（宁可不删）。 */
+    fun deleteWithUndo(id: String, delayMs: Long): () -> Unit {
+        hiddenIds.value = hiddenIds.value + id
+        val job = scope.launch {
+            delay(delayMs)
+            runCatching { delete(id) }
+            pendingDeletes.remove(id)
+            hiddenIds.value = hiddenIds.value - id
+        }
+        pendingDeletes[id] = job
+        return {
+            if (pendingDeletes.remove(id)?.also { it.cancel() } != null) hiddenIds.value = hiddenIds.value - id
+        }
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
@@ -903,12 +922,15 @@ class Repo(private val ctx: Context) {
         }
 
         const val CHAT_EXPLAIN = "explain"; const val CHAT_SIMILAR = "similar"; const val CHAT_REPHRASE = "rephrase"; const val CHAT_GOTIT = "gotit"
+        const val CHAT_HINT = "hint"; const val CHAT_MISTAKE = "mistake"
 
         /** 快捷芯片：显示的文字 → 实际发给助手的要求。 */
         fun chatInstruction(kind: String): String = when (kind) {
             CHAT_EXPLAIN -> "请按约定的讲法开始讲这道题：先一句思路提示，再分步讲，讲到关键一步停下来问我一个小问题。"
             CHAT_SIMILAR -> "举一反三：出 2 道考查同一方法、情境不同、难度相近的练习题。每题先写题目，最后统一给出「答案与提示」（每题一两句）。不要开场白。"
             CHAT_REPHRASE -> "换一种讲法：换个角度（图形直观、类比或更基础的推导）把关键步骤重新讲一遍，更短一些，讲完仍在关键处问我一个小问题。"
+            CHAT_HINT -> "只给我下一步的提示，一两句话，不要给出答案和后面的步骤，让我自己先试。"
+            CHAT_MISTAKE -> "对照我的错误答案和正确答案，指出我具体错在哪一步、为什么会这样错，最后给一句以后避免的提醒。没有我的错解时，说说这类题最常见的错法。"
             CHAT_GOTIT -> "我懂了。请用三到五行收尾：点明这道题的方法要点、我最可能的错因，以及下次遇到同类题的一句提醒。不要再提问。"
             else -> ""
         }

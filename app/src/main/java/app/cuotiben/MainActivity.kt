@@ -228,12 +228,13 @@ class MainActivity : ComponentActivity() {
             ) { r ->
                 if (r != null) Box(Modifier.fillMaxSize().background(c.paper)) {
                     when (r) {
-                        is Route.Edit -> EditScreen(r.id, r.shared)
-                        is Route.Detail -> DetailScreen(r.id, r.chat)
+                        is Route.Edit -> EditScreen(r.id, r.shared, r.camera)
+                        is Route.Detail -> DetailScreen(r.id, r.chat, r.autoAsk)
                         is Route.Review -> ReviewSession(r.mode)
                         is Route.Export -> ExportScreen(r.ids)
                         Route.Exam -> ExamScreen()
                         Route.Subjects -> SubjectsScreen()
+                        is Route.Settings -> SettingsScreen(r.section)
                     }
                 }
             }

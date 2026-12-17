@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,7 +55,7 @@ private fun fieldName(group: String) = when (group) { QImage.MINE -> "我的错�
  * [shared] = 从别的应用分享进来的图片（本地文件路径），打开后直接进裁剪。
  */
 @Composable
-fun EditScreen(id: String?, shared: List<String> = emptyList()) {
+fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean = false) {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -75,6 +76,10 @@ fun EditScreen(id: String?, shared: List<String> = emptyList()) {
     var group by remember { mutableStateOf(QImage.Q) }
     val cropQueue = remember { mutableStateListOf<Uri>() }
     var ocrBusy by remember { mutableIntStateOf(0) }
+    // 次要栏（错解、答案、笔记、标签、知识点）默认收起；编辑已有内容或识字填进去时自动展开
+    var more by remember { mutableStateOf(false) }
+    var startDraft by remember { mutableStateOf<Draft?>(null) }
+    var confirmLeave by remember { mutableStateOf(false) }
 
     LaunchedEffect(id) {
         if (id != null) {
@@ -83,6 +88,7 @@ fun EditScreen(id: String?, shared: List<String> = emptyList()) {
                 d = Draft(q.id, q.subject, q.text, q.wrongAnswer, q.correctAnswer, q.note, q.tags.replace(",", "，"), q.knowledge.replace(",", "，"),
                     subjectId = q.subjectId, errorCause = q.errorCause, keepImages = q.imageList)
                 existing = q.imageList
+                more = listOf(q.wrongAnswer, q.correctAnswer, q.note, q.tags, q.knowledge).any { it.isNotBlank() }
                 q.imageList.forEach { img -> repo.loadThumb(q, img)?.let { thumbs[img.key] = it } }
             }
             loaded = true
@@ -90,14 +96,26 @@ fun EditScreen(id: String?, shared: List<String> = emptyList()) {
             val s = repo.defaultSubject()
             d = if (s != null) d.copy(subjectId = s.id, subject = s.name) else d.copy(subjectId = "", subject = "其他")
         }
+        startDraft = d
     }
     LaunchedEffect(shared) { shared.forEach { cropQueue.add(Uri.fromFile(File(it))) } }
 
     var captureUri by remember { mutableStateOf<Uri?>(null) }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val u = captureUri
         if (ok && u != null) cropQueue.add(u)
+        // 从首页「拍错题」直接进来、却没拍：回去，别留一张空表
+        else if (camera && id == null && d.addImages.isEmpty() && d.text.isBlank() && cropQueue.isEmpty()) nav.pop()
     }
+    fun takePhoto() {
+        runCatching {
+            val f = File(repo.images.captureDir, "cap_${System.currentTimeMillis()}.jpg")
+            val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+            captureUri = u; cameraLauncher.launch(u)
+        }.onFailure { nav.say("打不开相机，可以从相册选") }
+    }
+    var cameraOpened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (camera && id == null && !cameraOpened) { cameraOpened = true; takePhoto() } }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { l -> cropQueue.addAll(l) }
 
     fun onCropped(uri: Uri, bmp: android.graphics.Bitmap) {
@@ -112,7 +130,7 @@ fun EditScreen(id: String?, shared: List<String> = emptyList()) {
             scope.launch {
                 val text = Ocr.recognize(bmp)
                 ocrBusy--
-                if (text != null) { d = fillOcr(d, g, text); nav.say("识别出文字，已填进「${fieldName(g)}」，可以改") }
+                if (text != null) { d = fillOcr(d, g, text); if (g != QImage.Q) more = true; nav.say("识别出文字，已填进「${fieldName(g)}」，可以改") }
                 else nav.say("没认出文字，可以手动输入")
             }
         }
@@ -146,26 +164,39 @@ fun EditScreen(id: String?, shared: List<String> = emptyList()) {
     val kept = d.keepImages ?: existing
     val photoCount = kept.size + d.addImages.size
     val canSave = loaded && !saving && (d.text.isNotBlank() || photoCount > 0)
+    val changed = startDraft != null && d != startDraft
+    fun leave() { if (changed && !saving) confirmLeave = true else nav.pop() }
+    androidx.activity.compose.BackHandler(enabled = cropQueue.isEmpty()) { leave() }
+    fun doSave() {
+        saving = true; error = null
+        scope.launch {
+            val auto = id == null && !subjectTouched && aiSug == null
+            runCatching { repo.save(d, autoClassify = auto) }
+                .onSuccess { q ->
+                    nav.pop()
+                    // 刚记下的题最常接着问：提示上直接带「问助手」
+                    if (id == null) nav.sayAction("已记下 No. ${q.serial}", "问助手") { nav.push(Route.Detail(q.id, chat = true, autoAsk = true)) }
+                    else nav.say("已保存")
+                }
+                .onFailure { error = "保存失败：" + (it.message ?: "未知错误"); saving = false }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().imePadding()) {
-        DetailHeader(if (id == null) "记一道错题" else "编辑错题", { nav.pop() }, Glyph.Close)
+        DetailHeader(if (id == null) "记一道错题" else "编辑错题", { leave() }, Glyph.Close)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
           Column(Modifier.padding(horizontal = Space.margin)) {
             // —— 照片：拍 → 裁 → 识字 ——
             Row(verticalAlignment = Alignment.CenterVertically) {
-                HText("照片", Type.caps, color = c.secondary, modifier = Modifier.weight(1f))
+                HText(if (photoCount == 0) "照片（拍题目，文字自动认出来）" else "照片 · 下一张拍的是", Type.caps, color = c.secondary, modifier = Modifier.weight(1f))
                 if (ocrBusy > 0) { LoadingDots(); Spacer(Modifier.width(Space.s7)); HText("正在识字", Type.caps, color = c.secondary) }
             }
           }
-          // 这次拍的是哪一部分（题干 / 我的解法 / 标准解答）
-          TextTabs(QImage.groups.map { QImage.label(it) }, QImage.groups.indexOf(group)) { group = QImage.groups[it] }
+          // 第二张起再问拍的是哪一部分（题干 / 我的解法 / 标准解答）；第一张默认就是题干
+          if (photoCount > 0) TextTabs(QImage.groups.map { QImage.label(it) }, QImage.groups.indexOf(group)) { group = QImage.groups[it] }
           Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.margin), verticalAlignment = Alignment.CenterVertically) {
-              RoundKey(Glyph.Camera, "拍照", label = "拍照") {
-                  val f = File(repo.images.captureDir, "cap_${System.currentTimeMillis()}.jpg")
-                  val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-                  captureUri = u; camera.launch(u)
-              }
+              RoundKey(Glyph.Camera, "拍照", label = "拍照") { takePhoto() }
               Spacer(Modifier.width(Space.s12))
               RoundKey(Glyph.Image, "从相册选", label = "相册") { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
               kept.forEach { img ->
@@ -221,30 +252,34 @@ fun EditScreen(id: String?, shared: List<String> = emptyList()) {
                 else repo.defaultSubject()?.let { s -> d = d.copy(subjectId = s.id, subject = s.name) }
             }, placeholder = "写个名字，保存时自动新建", singleLine = true)
             Spacer(Modifier.height(Space.s7))
-            HText("错因", Type.caps, color = c.secondary)
+            HText("为什么错（可多选，可不选）", Type.caps, color = c.secondary)
             ChipRow(ErrorCause.all, d.errorCause.let { app.cuotiben.data.splitList(it) }.toSet()) { d = d.copy(errorCause = ErrorCause.toggle(d.errorCause, it)) }
-            LineField("我的错解", d.wrongAnswer, { d = d.copy(wrongAnswer = it) }, placeholder = "当时怎么写的")
-            LineField("正确答案", d.correctAnswer, { d = d.copy(correctAnswer = it) }, placeholder = "标准答案或订正；公式可写 \$x^2\$")
-            LineField("笔记", d.note, { d = d.copy(note = it) }, placeholder = "为什么错、下次注意什么", style = Type.hand)
-            LineField("标签", d.tags, { d = d.copy(tags = it) }, placeholder = "期中卷，第三章（逗号分隔）", singleLine = true)
-            LineField("知识点", d.knowledge, { d = d.copy(knowledge = it) }, placeholder = if (repo.prefs.aiConfigured && repo.prefs.aiAutoTag) "留空则保存后自动识别" else "特征值，相似对角化", singleLine = true)
+            if (!more) {
+                val filled = listOf(d.wrongAnswer, d.correctAnswer, d.note, d.tags, d.knowledge).count { it.isNotBlank() }
+                SettingRow("补充错解、答案、笔记", if (filled > 0) "已填 $filled 项 · 点开查看" else "可选：我的错解、正确答案、笔记、标签、知识点") { more = true }
+            } else {
+                LineField("我的错解", d.wrongAnswer, { d = d.copy(wrongAnswer = it) }, placeholder = "当时怎么写的")
+                LineField("正确答案", d.correctAnswer, { d = d.copy(correctAnswer = it) }, placeholder = "标准答案或订正；公式可写 \$x^2\$")
+                LineField("笔记", d.note, { d = d.copy(note = it) }, placeholder = "为什么错、下次注意什么", style = Type.hand)
+                LineField("标签", d.tags, { d = d.copy(tags = it) }, placeholder = "期中卷，第三章（逗号分隔）", singleLine = true)
+                LineField("知识点", d.knowledge, { d = d.copy(knowledge = it) }, placeholder = if (repo.prefs.aiConfigured && repo.prefs.aiAutoTag) "留空则保存后自动识别" else "特征值，相似对角化", singleLine = true)
+            }
             if (error != null) { Spacer(Modifier.height(Space.s10)); ErrorLine(error!!) }
             Spacer(Modifier.height(Space.s20))
           }
         }
         Column(Modifier.padding(horizontal = Space.margin).navigationBarsPadding().padding(bottom = Space.s12)) {
-            if (!canSave && loaded && !saving) HText("写下题目或拍一张照片就能保存", Type.aside, color = c.secondary, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = Space.s7))
-            PrimaryButton("保存", enabled = canSave, loading = saving) {
-                saving = true; error = null
-                scope.launch {
-                    val auto = id == null && !subjectTouched && aiSug == null
-                    runCatching { repo.save(d, autoClassify = auto) }
-                        .onSuccess { q -> nav.say(if (id == null) "已记下 No. ${q.serial}" else "已保存"); nav.pop() }
-                        .onFailure { error = "保存失败：" + (it.message ?: "未知错误"); saving = false }
-                }
-            }
+            if (!canSave && loaded && !saving) HText("拍一张照片或写下题目就能保存", Type.aside, color = c.secondary, modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = Space.s7))
+            PrimaryButton(if (id == null) "保存这道题" else "保存修改", enabled = canSave, loading = saving) { doSave() }
         }
     }
+    if (confirmLeave) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmLeave = false }, containerColor = c.sticker,
+        title = { HText(if (id == null) "这道题还没保存" else "改动还没保存", Type.section) },
+        text = { HText("离开的话，刚才拍的照片和写的内容都不会留下。", Type.aside, color = c.secondary) },
+        confirmButton = { TextLink(if (canSave) "保存" else "继续编辑") { confirmLeave = false; if (canSave) doSave() } },
+        dismissButton = { TextLink("不要了", color = c.error) { confirmLeave = false; nav.pop() } },
+    )
     val next = cropQueue.firstOrNull()
     if (next != null) CropOverlay(next, QImage.label(group), cropQueue.size,
         onDone = { u, b -> cropQueue.removeAt(0); onCropped(u, b) },

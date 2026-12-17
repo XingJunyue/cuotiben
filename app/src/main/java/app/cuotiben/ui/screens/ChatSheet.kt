@@ -7,6 +7,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,75 +24,106 @@ import app.cuotiben.ui.components.*
 import app.cuotiben.ui.theme.*
 import kotlinx.coroutines.launch
 
-/** 快捷芯片（一行）：显示文字 → 种类。 */
-private val QUICK = listOf("举一反三" to Repo.CHAT_SIMILAR, "换种讲法" to Repo.CHAT_REPHRASE, "我懂了" to Repo.CHAT_GOTIT)
+/** 快捷芯片：显示文字 → 种类。还没聊时给「起手」几种问法；聊起来以后给追问。 */
+private val STARTERS = listOf("只给我提示" to Repo.CHAT_HINT, "我错在哪" to Repo.CHAT_MISTAKE, "举一反三" to Repo.CHAT_SIMILAR)
+private val FOLLOWUPS = listOf("没看懂，换种讲法" to Repo.CHAT_REPHRASE, "再给点提示" to Repo.CHAT_HINT, "举一反三" to Repo.CHAT_SIMILAR, "我懂了" to Repo.CHAT_GOTIT)
 
 /**
- * 助手对话：从底部拉起，连续追问。自动带上题目文字、图片（开了附图时）、错答和标准答案；对话存在题目里。
- * 讲法：先思路提示 → 分步 → 关键处停下问一个小问题 → 方法与错因。
+ * 助手对话：从底部拉起，连续追问。自动带上题目文字、图片（开了附图时）、错答和标准答案；对话存在题目里，下次打开接着聊。
+ * 讲法：先思路提示 → 分步 → 关键处停下问一个小问题 → 方法与错因。[onNotebook] 不为空时提供「在笔记本里问」（次要入口）。
  */
 @Composable
-fun ChatSheet(q: Question, visible: Boolean, onDismiss: () -> Unit) {
+fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNotebook: (() -> Unit)? = null, onDismiss: () -> Unit) {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
     val scope = rememberCoroutineScope()
     val msgs by repo.chat(q.id).collectAsState(initial = emptyList())
     val live = repo.chatLive[q.id]
     val err = repo.chatError[q.id]
     val busy = live != null
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable(q.id) { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     LaunchedEffect(msgs.size, live?.length, visible) { if (visible) scroll.animateScrollTo(scroll.maxValue) }
+    // 从「问助手」进来：没聊过就直接开始讲，省一步；聊过的就停在上次的位置，接着问
+    LaunchedEffect(visible, autoStart) {
+        if (visible && autoStart && repo.prefs.aiConfigured && repo.chatLive[q.id] == null &&
+            runCatching { repo.dao.chatFor(q.id).isEmpty() }.getOrDefault(false))
+            repo.sendChat(q.id, "讲讲这道题", Repo.CHAT_EXPLAIN)
+    }
+    fun send(text: String, kind: String = "") { if (!busy && text.isNotBlank()) repo.sendChat(q.id, text, kind) }
 
-    BottomSheet(visible, onDismiss, "助手", fill = true, trailing = {
+    BottomSheet(visible, onDismiss, "助手 · No. ${q.serial}", fill = true, trailing = {
         if (msgs.isNotEmpty() && !busy) RoundKey(Glyph.Trash, "清空对话") { confirmClear = true }
     }) {
+        // 带了什么给助手：一眼看清，不用自己再贴题
+        val attached = buildList {
+            add("题目")
+            val n = q.imageList.size
+            if (n > 0) add(if (repo.prefs.aiVision) "${minOf(n, 3)} 张图" else "图片没带（设置里可开）")
+            if (q.wrongAnswer.isNotBlank()) add("我的错解")
+            if (q.correctAnswer.isNotBlank()) add("正确答案")
+            if (q.note.isNotBlank()) add("笔记")
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.margin), verticalAlignment = Alignment.CenterVertically) {
+            HText("已带上：" + attached.joinToString(" · "), Type.capsZh, color = c.secondary, modifier = Modifier.weight(1f), maxLines = 2)
+            if (onNotebook != null) TextLink("在笔记本里问", onClick = onNotebook)
+        }
         if (!repo.prefs.aiConfigured) {
             Column(Modifier.padding(horizontal = Space.margin)) {
                 Spacer(Modifier.height(Space.s10))
-                NoteCard("还没接助手", "在「我的 › 自定义讲解」填好接口地址、密钥和模型，就能在这里一步步讲题、随时追问。", pencil = false)
+                NoteCard("还没接讲题助手", "填好一个 AI 接口（地址、密钥、模型）后，就能在这里一步步讲题、随时追问。只要设置一次。", pencil = false)
                 Spacer(Modifier.height(Space.s26))
-                PrimaryButton("去设置") { onDismiss(); nav.stack.clear(); nav.tab = 3 }
+                PrimaryButton("去设置讲题助手") { onDismiss(); nav.push(Route.Settings("ai")) }
+                if (onNotebook != null) TextLink("先在笔记本里问", Modifier.align(Alignment.CenterHorizontally), onClick = onNotebook)
             }
         } else {
             Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = Space.margin)) {
-                Spacer(Modifier.height(Space.s10))
+                Spacer(Modifier.height(Space.s7))
                 if (msgs.isEmpty() && !busy) {
-                    HText("会带上这道题的题目" + (if (q.imageList.isNotEmpty() && repo.prefs.aiVision) "、图片" else "") + "、你的错答和标准答案。先给思路，再一步步讲，关键处会停下来问你。", Type.aside, color = c.secondary)
+                    HText("先给思路，再一步步讲，关键处会停下来问你。也可以直接打字问。", Type.aside, color = c.secondary)
+                } else if (msgs.isNotEmpty()) {
+                    HText("这道题的对话都留着 · 共 ${msgs.size} 条 · 接着问就行", Type.capsZh, color = c.faint)
                 }
                 val lastAssistant = msgs.indexOfLast { it.role == "assistant" }
                 msgs.forEachIndexed { i, m ->
                     Bubble(m)
                     if (i == lastAssistant && i == msgs.lastIndex && !busy) {
-                        TextLink("存进笔记", Modifier.align(Alignment.Start)) { scope.launch { repo.saveExplanation(q.id, m.content); nav.say("已存进笔记") } }
+                        Row {
+                            TextLink("存进笔记") { scope.launch { repo.saveExplanation(q.id, m.content); nav.say("已存进这道题的笔记") } }
+                            Spacer(Modifier.width(Space.s16))
+                            TextLink("复制") { nav.copy(m.content); nav.say("已复制") }
+                        }
                     }
                 }
                 if (live != null) {
                     Spacer(Modifier.height(Space.s10))
-                    if (live.isNotEmpty()) HText(live, Type.body)
+                    if (live.isNotEmpty()) RichText(live)
                     LoadingDots(Modifier.padding(vertical = Space.s10))
                 }
                 if (err != null && !busy) { Spacer(Modifier.height(Space.s10)); ErrorLine(err, retry = { repo.retryChat(q.id) }) }
                 Spacer(Modifier.height(Space.s14))
             }
             Column(Modifier.padding(horizontal = Space.margin).padding(bottom = Space.s10)) {
+                Hairline()
                 if (msgs.isEmpty() && !busy) {
-                    PrimaryButton("开始讲解") { repo.sendChat(q.id, "讲讲这道题", Repo.CHAT_EXPLAIN) }
+                    Spacer(Modifier.height(Space.s10))
+                    PrimaryButton("开始讲解") { send("讲讲这道题", Repo.CHAT_EXPLAIN) }
+                    ChipRow(STARTERS.map { it.first }, emptySet()) { label -> send(label, STARTERS.first { it.first == label }.second) }
                 } else {
-                    Hairline()
-                    ChipRow(QUICK.map { it.first }, emptySet()) { label ->
-                        if (!busy) repo.sendChat(q.id, label, QUICK.first { it.first == label }.second)
+                    ChipRow(FOLLOWUPS.map { it.first }, emptySet()) { label -> send(label, FOLLOWUPS.first { it.first == label }.second) }
+                }
+                // 输入框：圆角框，最多 5 行；回答时也能先打字，答完再发
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Box(
+                        Modifier.weight(1f).defaultMinSize(minHeight = Size.touch).clip(Radius.note).background(c.sticker)
+                            .border(Size.hairline, c.hairline, Radius.note).padding(horizontal = Space.s12, vertical = Space.s12),
+                    ) {
+                        if (input.isEmpty()) HText(if (busy) "正在回答…可以先打字" else if (msgs.isEmpty()) "或者直接问：比如「第二步怎么来的」" else "接着问，或回答它的小问题", Type.aside, color = c.faint, maxLines = 1)
+                        BasicTextField(input, { input = it }, textStyle = Type.body.copy(color = c.ink), cursorBrush = SolidColor(c.ink),
+                            maxLines = 5, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "输入问题" })
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f).padding(vertical = Space.s10)) {
-                            if (input.isEmpty()) HText(if (busy) "正在回答…" else "接着问，或回答它的小问题", Type.aside, color = c.faint, maxLines = 1)
-                            BasicTextField(input, { input = it }, textStyle = Type.body.copy(color = c.ink), cursorBrush = SolidColor(c.ink),
-                                maxLines = 5, modifier = Modifier.fillMaxWidth())
-                        }
-                        RoundKey(Glyph.Send, "发送") {
-                            if (!busy && input.isNotBlank()) { repo.sendChat(q.id, input); input = "" }
-                        }
-                    }
+                    Spacer(Modifier.width(Space.xs))
+                    RoundKey(Glyph.Send, if (busy) "等回答完再发" else "发送") { if (!busy && input.isNotBlank()) { send(input); input = "" } }
                 }
             }
         }
