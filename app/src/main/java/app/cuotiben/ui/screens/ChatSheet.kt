@@ -25,8 +25,8 @@ import app.cuotiben.ui.theme.*
 import kotlinx.coroutines.launch
 
 /** 快捷芯片：显示文字 → 种类。还没聊时给「起手」几种问法；聊起来以后给追问。 */
-private val STARTERS = listOf("只给我提示" to Repo.CHAT_HINT, "我错在哪" to Repo.CHAT_MISTAKE, "举一反三" to Repo.CHAT_SIMILAR)
-private val FOLLOWUPS = listOf("没看懂，换种讲法" to Repo.CHAT_REPHRASE, "再给点提示" to Repo.CHAT_HINT, "举一反三" to Repo.CHAT_SIMILAR, "我懂了" to Repo.CHAT_GOTIT)
+internal val STARTERS = listOf("只给我提示" to Repo.CHAT_HINT, "我错在哪" to Repo.CHAT_MISTAKE, "举一反三" to Repo.CHAT_SIMILAR)
+internal val FOLLOWUPS = listOf("没看懂，换种讲法" to Repo.CHAT_REPHRASE, "再给点提示" to Repo.CHAT_HINT, "举一反三" to Repo.CHAT_SIMILAR, "我懂了" to Repo.CHAT_GOTIT)
 
 /**
  * 助手对话：从底部拉起，连续追问。自动带上题目文字、图片（开了附图时）、错答和标准答案；对话存在题目里，下次打开接着聊。
@@ -139,7 +139,7 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
 }
 
 @Composable
-private fun Bubble(m: ChatMsg) {
+internal fun Bubble(m: ChatMsg) {
     val c = LocalHatch.current
     if (m.role == "user") {
         Box(Modifier.fillMaxWidth().padding(vertical = Space.s7), contentAlignment = Alignment.CenterEnd) {

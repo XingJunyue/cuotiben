@@ -706,21 +706,22 @@ class Repo(private val ctx: Context) {
         chatLive[id] = ""
         scope.launch {
             try {
-                val q = dao.get(id) ?: return@launch
+                val free = FreeChat.isFree(id)
+                val q = dao.get(id) ?: freeQuestion(id) ?: return@launch
                 if (userMsg != null) dao.insertChat(userMsg)
                 val history = dao.chatFor(id)
                 val last = history.lastOrNull()
                 if (last == null || last.role != "user") return@launch
                 val kind = last.kind
-                val imgs = chatImages(q)
+                val imgs = if (free) freeImages(id) else chatImages(q)
                 val sb = StringBuilder()
                 try {
-                    ai().streamChat(chatMessages(q, history, imgs)).collect { sb.append(it); chatLive[id] = sb.toString() }
+                    ai().streamChat(chatMessages(q, history, imgs, free)).collect { sb.append(it); chatLive[id] = sb.toString() }
                 } catch (e: HttpError) {
                     // 模型不支持看图：去掉图片再试一次
                     val visionRejected = imgs.isNotEmpty() && sb.isEmpty() && e.code in 400..499 && e.code != 401 && e.code != 403 && e.code != 429
                     if (!visionRejected) throw e
-                    ai().streamChat(chatMessages(q, history, emptyList())).collect { sb.append(it); chatLive[id] = sb.toString() }
+                    ai().streamChat(chatMessages(q, history, emptyList(), free)).collect { sb.append(it); chatLive[id] = sb.toString() }
                 }
                 val reply = sb.toString().trim()
                 if (reply.isEmpty()) throw java.io.IOException("助手没有返回内容")
@@ -736,6 +737,92 @@ class Repo(private val ctx: Context) {
                 }
             } finally { chatLive.remove(id) }
         }
+    }
+
+    // ——————————————— 「助手」栏：随手问 ———————————————
+
+    val freeChats: List<FreeChat> get() = FreeChat.decode(prefs.freeChatsJson)
+    fun freeChat(id: String): FreeChat? = freeChats.firstOrNull { it.id == id }
+    private val freeDir get() = java.io.File(ctx.filesDir, "free").apply { mkdirs() }
+
+    /** 最近的对话（每串的最后一条消息）：随手问 + 题目详情里问过的。 */
+    fun threads(limit: Int = 40): Flow<List<ChatMsg>> = dao.observeThreads(limit)
+
+    /** 新开一串随手问（还不发消息）。[image] 为裁好的题目照片，复制进应用私有目录。 */
+    suspend fun createFreeChat(text: String, image: Uri?): String = withContext(Dispatchers.IO) {
+        val id = FreeChat.PREFIX + UUID.randomUUID().toString().replace("-", "").take(16)
+        val path = image?.let { u ->
+            runCatching {
+                val f = java.io.File(freeDir, "$id.jpg")
+                ctx.contentResolver.openInputStream(u)!!.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+                f.path
+            }.getOrNull()
+        }
+        prefs.freeChatsJson = FreeChat.encode(listOf(FreeChat(id, text.trim(), path, System.currentTimeMillis())) + freeChats)
+        id
+    }
+
+    /** 开一串随手问并发出第一句（快捷芯片或打字）。 */
+    suspend fun startFreeChat(text: String, image: Uri?, first: String, kind: String = ""): String {
+        val id = createFreeChat(text, image)
+        sendChat(id, first, kind)
+        return id
+    }
+
+    /** 随手问在发给助手时当成一道「临时题目」：只有题目文字。 */
+    private fun freeQuestion(id: String): Question? {
+        val f = freeChat(id) ?: return null
+        return Question(id = id, serial = 0, subject = "", text = f.text, createdAt = f.at, updatedAt = f.at, hasImage = f.image != null)
+    }
+
+    private suspend fun freeImages(id: String): List<String> = withContext(Dispatchers.IO) {
+        val path = freeChat(id)?.image
+        if (!prefs.aiVision || path == null) return@withContext emptyList()
+        listOfNotNull(runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1024) sample *= 2
+            val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return@runCatching null
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }.getOrNull())
+    }
+
+    /**
+     * 「存成错题」：用随手问建一道新题（照片 → 题干图，题目文字，助手最后一次回答 → 笔记，回答里的「答案：…」→ 正确答案），
+     * 科目交给 AI 自动归类（没开时记进「其他」），整串对话挪进这道题。
+     */
+    suspend fun saveFreeAsQuestion(id: String): Question = withContext(Dispatchers.IO) {
+        val f = freeChat(id)
+        val history = dao.chatFor(id)
+        val firstUser = history.firstOrNull { it.role == "user" && it.kind.isEmpty() }?.content
+        val reply = history.lastOrNull { it.role == "assistant" && it.kind != CHAT_GOTIT }?.content
+            ?: history.lastOrNull { it.role == "assistant" }?.content ?: ""
+        val text = f?.text?.takeIf { it.isNotBlank() } ?: firstUser ?: ""
+        val img = f?.image?.let { java.io.File(it) }?.takeIf { it.exists() }
+        val keepLast = prefs.lastSubjectId
+        val q = save(Draft(
+            subject = "", text = text, correctAnswer = FreeChat.answerFrom(reply), note = reply,
+            addImages = if (img != null) listOf(QImage.Q to Uri.fromFile(img)) else emptyList(),
+        ), autoClassify = true)
+        if (keepLast.isNotEmpty()) prefs.lastSubjectId = keepLast // 自动归类不该改掉下次录题的默认科目
+        dao.moveChat(id, q.id)
+        touch(q.id) { it } // 对话随题目同步
+        prefs.freeChatsJson = FreeChat.encode(freeChats.filter { it.id != id })
+        img?.delete()
+        dao.get(q.id) ?: q
+    }
+
+    /** 删掉一串随手问（消息和照片）。 */
+    suspend fun deleteFreeChat(id: String) = withContext(Dispatchers.IO) {
+        val f = freeChat(id)
+        dao.deleteChatFor(id)
+        prefs.freeChatsJson = FreeChat.encode(freeChats.filter { it.id != id })
+        f?.image?.let { java.io.File(it).delete() }
+        chatError.remove(id)
+        Unit
     }
 
     /** 清空这道题的对话。 */
@@ -943,16 +1030,17 @@ class Repo(private val ctx: Context) {
             "4. 用简体中文和 Markdown；数学式一律用 LaTeX：行内用 \$...\$，独立公式用 \$\$...\$\$。不要自称任何产品名。"
 
         /** 组装发给助手的消息：系统提示（含题目全文）+ 历史；图片附在第一条用户消息上。 */
-        fun chatMessages(q: Question, history: List<ChatMsg>, imagesB64: List<String>): JSONArray {
+        fun chatMessages(q: Question, history: List<ChatMsg>, imagesB64: List<String>, free: Boolean = false): JSONArray {
             val ctx = buildString {
-                append("【题目信息】\n学科：${q.subject}\n")
-                append("题目：${q.text.ifBlank { "（见图片）" }}\n")
+                append("【题目信息】\n学科：${q.subject.ifBlank { "（未定，按题目判断）" }}\n")
+                append("题目：${q.text.ifBlank { if (free && !q.hasImage) "（见学生的第一条消息）" else "（见图片）" }}\n")
                 if (q.wrongAnswer.isNotBlank()) append("学生的错误答案：${q.wrongAnswer}\n")
                 if (q.correctAnswer.isNotBlank()) append("标准答案：${q.correctAnswer}\n")
                 if (q.note.isNotBlank()) append("学生笔记：${q.note}\n")
                 if (q.causeList.isNotEmpty()) append("学生自己标的错因：${q.causeList.joinToString("、")}\n")
                 if (q.knowledgeList.isNotEmpty()) append("知识点：${q.knowledgeList.joinToString("、")}\n")
-                if (imagesB64.isNotEmpty()) {
+                if (imagesB64.isNotEmpty() && free) append("附图：题目照片\n")
+                else if (imagesB64.isNotEmpty()) {
                     val groups = q.imageList.sortedBy { QImage.groups.indexOf(it.group) }.take(imagesB64.size).map { QImage.label(it.group) }
                     append("附图依次为：${groups.joinToString("、")}\n")
                 }

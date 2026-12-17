@@ -123,6 +123,7 @@ fun ReviewSession(mode: ReviewMode) {
     val title = when (mode) {
         ReviewMode.Due -> "今日复习"; ReviewMode.Exam -> "考前冲刺"
         is ReviewMode.Filter -> "专项练习 · ${mode.key}"; is ReviewMode.Single -> "复习这道题"
+        is ReviewMode.Book -> "复习 · ${mode.key}"
     }
 
     LaunchedEffect(Unit) {
@@ -133,6 +134,7 @@ fun ReviewSession(mode: ReviewMode) {
             ReviewMode.Exam -> Analysis.examPlan(repo.exams, qs, logs, now)?.queue?.map { it.id } ?: emptyList()
             is ReviewMode.Filter -> Analysis.groups(qs, byQ, mode.dim).firstOrNull { it.key == mode.key }?.ids?.take(30) ?: emptyList()
             is ReviewMode.Single -> listOf(mode.id)
+            is ReviewMode.Book -> qs.filter { it.due <= now && app.cuotiben.data.Shelf.keyOf(it, repo.subjects) == mode.key }.sortedBy { it.due }.map { it.id }
         }
         queue.addAll(ids); ready = true
     }

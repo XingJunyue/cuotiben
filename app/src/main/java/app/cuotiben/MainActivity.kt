@@ -207,16 +207,22 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f)) {
                     when (nav.tab) {
-                        0 -> QuestionsScreen()
-                        1 -> ReviewTab()
-                        2 -> StatsScreen()
+                        Tabs.QUESTIONS -> QuestionsScreen()
+                        Tabs.ASSISTANT -> AssistantScreen()
+                        Tabs.REVIEW -> ReviewTab()
+                        Tabs.STATS -> StatsScreen()
                         else -> MeScreen()
                     }
                 }
                 TabBar(
-                    listOf(Glyph.Book to "错题", Glyph.Cards to "复习", Glyph.Calendar to "统计", Glyph.Person to "我的"),
+                    listOf(Glyph.Book to "错题", Glyph.Ask to "助手", Glyph.Cards to "复习", Glyph.Calendar to "统计", Glyph.Person to "我的"),
                     nav.tab,
-                ) { nav.tab = it }
+                ) {
+                    // 在当前栏再点一下：回到这一栏的首页（书架 / 助手首页）
+                    if (it == nav.tab && it == Tabs.QUESTIONS) nav.book = null
+                    if (it == nav.tab && it == Tabs.ASSISTANT) nav.thread = null
+                    nav.tab = it
+                }
             }
             AnimatedContent(
                 targetState = nav.stack.lastOrNull(),
@@ -228,7 +234,7 @@ class MainActivity : ComponentActivity() {
             ) { r ->
                 if (r != null) Box(Modifier.fillMaxSize().background(c.paper)) {
                     when (r) {
-                        is Route.Edit -> EditScreen(r.id, r.shared, r.camera)
+                        is Route.Edit -> EditScreen(r.id, r.shared, r.camera, r.subject)
                         is Route.Detail -> DetailScreen(r.id, r.chat, r.autoAsk)
                         is Route.Review -> ReviewSession(r.mode)
                         is Route.Export -> ExportScreen(r.ids)

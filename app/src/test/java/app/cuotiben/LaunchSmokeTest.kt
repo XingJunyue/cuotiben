@@ -28,14 +28,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
-/** 全新安装、未登录：启动应用，依次组合 错题 / 复习 / 统计 / 我的 四个页面（先空数据，再加几道题）。 */
+/** 全新安装、未登录：启动应用，依次组合 错题 / 助手 / 复习 / 统计 / 我的 五个页面（先空数据，再加几道题）。 */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class LaunchSmokeTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     private fun cycleTabs(label: String) {
-        for (t in listOf(0, 1, 2, 3, 0)) {
+        for (t in listOf(0, 1, 2, 3, 4, 0)) {
             compose.activityRule.scenario.onActivity { it.nav.tab = t }
             compose.waitForIdle()
             compose.onRoot().assertExists()
@@ -136,13 +136,56 @@ class LaunchSmokeTest {
         compose.waitForIdle()
         waitDesc("搜索", "搜索图标")
         compose.onNodeWithContentDescription("搜索").performClick(); compose.waitForIdle()
-        waitText("搜题目、答案、笔记、标签", "搜索框")
+        waitText("搜全部科目", "书架上的全局搜索框")
         waitDesc("筛选", "筛选图标")
         compose.onNodeWithContentDescription("筛选").performClick(); compose.waitForIdle()
         waitText("掌握情况", "筛选 sheet")
         compose.onAllNodesWithContentDescription("关闭").onFirst().performClick(); compose.waitForIdle()
         assertFalse("筛选 sheet 应关上", has("掌握情况"))
         waitDesc("拍错题", "首页拍错题按钮")
+
+        // 0.3.1 书架：每门科目一本，点开是这本的题；返回键回书架
+        waitText("我的错题本", "书架标题")
+        assertTrue("书架上应有高等数学这本", runCatching { compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("高等数学错题本", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() } }.isSuccess)
+        compose.onAllNodesWithContentDescription("高等数学错题本", substring = true, useUnmergedTree = true).onFirst().performClick(); compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { assertEquals("高等数学", it.nav.book) }
+        waitDesc("返回书架", "本子页的返回键")
+        waitText("在学的题", "本子里的题目区")
+        waitText("最近记的", "本子里的排序")
+        waitText("题目 0", "高等数学这本里的题")
+        assertFalse("别的科目的题不该出现在这本里", has("题目 1："))
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }; compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { assertEquals(null, it.nav.book) }
+        waitText("我的错题本", "返回后回到书架")
+        // 空的本子：拍第一道错题
+        compose.runOnIdle { app.repo.addSubject("离散数学") }
+        compose.activityRule.scenario.onActivity { it.nav.book = "离散数学" }; compose.waitForIdle()
+        waitText("拍第一道错题", "空本子的空状态")
+        compose.activityRule.scenario.onActivity { it.nav.book = null }; compose.waitForIdle()
+
+        // 0.3.1 助手栏：首页（拍题问 / 打字问）+ 最近的对话；随手问的对话页有「存成错题」
+        compose.activityRule.scenario.onActivity { it.nav.tab = app.cuotiben.ui.Tabs.ASSISTANT }; compose.waitForIdle()
+        waitText("问一道题", "助手首页")
+        waitText("拍题问", "拍题问按钮")
+        waitText("最近的对话", "最近的对话")
+        val fid = runBlocking {
+            val id = app.repo.createFreeChat("求 lim(x→0) sin x / x", null)
+            val t = System.currentTimeMillis()
+            app.repo.dao.insertChat(app.cuotiben.data.ChatMsg(questionId = id, role = "user", content = "讲讲这道题", at = t, kind = app.cuotiben.data.Repo.CHAT_EXPLAIN))
+            app.repo.dao.insertChat(app.cuotiben.data.ChatMsg(questionId = id, role = "assistant", content = "重要极限。\n\n答案：1", at = t + 1))
+            id
+        }
+        waitText("求 lim(x→0) sin x / x", "随手问进了最近的对话")
+        compose.activityRule.scenario.onActivity { it.nav.thread = fid }; compose.waitForIdle()
+        waitText("存成错题", "存成错题按钮")
+        val n0 = runBlocking { app.repo.dao.all().size }
+        compose.onNodeWithText("存成错题").performClick()
+        compose.waitUntil(5000) { runBlocking { app.repo.dao.all().size } == n0 + 1 }
+        compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { assertEquals(null, it.nav.thread); assertTrue(it.nav.stack.lastOrNull() is Route.Detail) }
+        pop()
+        compose.activityRule.scenario.onActivity { it.nav.stack.clear(); it.nav.tab = 0 }
+        compose.waitForIdle()
         // 0.3 重设计：二级设置页、首页拍题入口（Robolectric 里没有相机，只要不崩）
         for (sec in listOf("ai", "notebook", "data")) { push(Route.Settings(sec)); pop() }
         push(Route.Edit(null, camera = true)); pop()

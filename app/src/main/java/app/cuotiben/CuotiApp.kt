@@ -95,7 +95,7 @@ class ReminderWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p
         ) return Result.success()
         val open = PendingIntent.getActivity(
             applicationContext, 0,
-            Intent(applicationContext, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, 1).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(applicationContext, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, app.cuotiben.ui.Tabs.REVIEW).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = NotificationCompat.Builder(applicationContext, Reminder.CHANNEL)

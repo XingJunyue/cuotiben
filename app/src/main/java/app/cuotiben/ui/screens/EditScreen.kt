@@ -55,7 +55,7 @@ private fun fieldName(group: String) = when (group) { QImage.MINE -> "我的错�
  * [shared] = 从别的应用分享进来的图片（本地文件路径），打开后直接进裁剪。
  */
 @Composable
-fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean = false) {
+fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean = false, subject: String? = null) {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -93,8 +93,16 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
             }
             loaded = true
         } else {
-            val s = repo.defaultSubject()
-            d = if (s != null) d.copy(subjectId = s.id, subject = s.name) else d.copy(subjectId = "", subject = "其他")
+            // 从某本错题本里拍题：默认就记进那一本（「未分类」本记成「其他」，仍让 AI 自动归类）
+            val book = subject?.takeIf { it.isNotBlank() && it != app.cuotiben.data.Shelf.UNSORTED }
+            val s = book?.let { repo.subjectByName(it) } ?: if (book == null) repo.defaultSubject() else null
+            d = when {
+                s != null -> d.copy(subjectId = s.id, subject = s.name)
+                book != null -> d.copy(subjectId = "", subject = book)
+                subject == app.cuotiben.data.Shelf.UNSORTED -> d.copy(subjectId = repo.subjectByName("其他")?.id ?: "", subject = "其他")
+                else -> d.copy(subjectId = "", subject = "其他")
+            }
+            if (book != null) subjectTouched = true
         }
         startDraft = d
     }

@@ -72,7 +72,7 @@ fun widgetExamLine(d: WidgetData): String? = d.examName?.let { n -> if (d.examDa
 @Composable
 fun WidgetContent(d: WidgetData) {
     val ctx = LocalContext.current
-    val open = Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, 1)
+    val open = Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, app.cuotiben.ui.Tabs.REVIEW)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     Column(
         GlanceModifier.fillMaxSize().cornerRadius(18.dp).background(paper).padding(horizontal = 14.dp, vertical = 10.dp).clickable(actionStartActivity(open)),

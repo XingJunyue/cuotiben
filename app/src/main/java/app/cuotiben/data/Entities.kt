@@ -163,6 +163,14 @@ interface QDao {
 
     @Transaction
     suspend fun replaceChat(id: String, msgs: List<ChatMsg>) { deleteChatFor(id); insertChats(msgs) }
+
+    /** 每串对话的最后一条（题目对话和「助手」栏的随手问都在里面），最近的在前。 */
+    @Query("SELECT * FROM chat WHERE id IN (SELECT MAX(id) FROM chat GROUP BY questionId) ORDER BY at DESC, id DESC LIMIT :limit")
+    fun observeThreads(limit: Int): Flow<List<ChatMsg>>
+
+    /** 随手问存成错题：整串消息挪到新题目名下。 */
+    @Query("UPDATE chat SET questionId = :to WHERE questionId = :from")
+    suspend fun moveChat(from: String, to: String)
 }
 
 @Database(entities = [Question::class, ReviewLog::class, ChatMsg::class], version = 3, exportSchema = false)

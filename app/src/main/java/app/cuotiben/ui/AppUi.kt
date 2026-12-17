@@ -27,12 +27,17 @@ sealed interface ReviewMode {
     data object Due : ReviewMode
     data object Exam : ReviewMode
     data class Filter(val dim: Dim, val key: String) : ReviewMode
+    /** 一本错题本里现在要复习的题（[key] = 书架上的本子，见 [app.cuotiben.data.Shelf]）。 */
+    data class Book(val key: String) : ReviewMode
     data class Single(val id: String) : ReviewMode
 }
 
 sealed interface Route {
-    /** [shared] = 分享进来的图片文件路径，打开就进裁剪；[camera] = 打开就拍照（首页「拍错题」）。 */
-    data class Edit(val id: String?, val shared: List<String> = emptyList(), val camera: Boolean = false) : Route
+    /**
+     * [shared] = 分享进来的图片文件路径，打开就进裁剪；[camera] = 打开就拍照（首页「拍错题」）；
+     * [subject] = 新题默认科目（从某本错题本里拍题时就是那一本）。
+     */
+    data class Edit(val id: String?, val shared: List<String> = emptyList(), val camera: Boolean = false, val subject: String? = null) : Route
     /** [chat] = 打开时直接拉起助手对话。 */
     data class Detail(val id: String, val chat: Boolean = false, val autoAsk: Boolean = false) : Route
     data class Review(val mode: ReviewMode) : Route
@@ -43,9 +48,23 @@ sealed interface Route {
     data class Settings(val section: String) : Route
 }
 
-/** 极简导航：底部四栏 + 一摞全屏页面。 */
+/** 「助手」栏拍好还没问的题：[image] 裁好的照片，[text] 识别出的文字（可改），[reading] 正在识字。 */
+data class AssistDraft(val image: android.net.Uri?, val text: String = "", val reading: Boolean = false)
+
+/** 底栏：错题 / 助手 / 复习 / 统计 / 我的。 */
+object Tabs { const val QUESTIONS = 0; const val ASSISTANT = 1; const val REVIEW = 2; const val STATS = 3; const val ME = 4 }
+
+/** 极简导航：底部五栏 + 一摞全屏页面。 */
 class Nav {
     var tab by mutableIntStateOf(0)
+    /** 错题页当前打开的那本错题本（null = 书架）。 */
+    var book by mutableStateOf<String?>(null)
+    /** 助手页当前打开的独立对话（null = 助手首页）。 */
+    var thread by mutableStateOf<String?>(null)
+    /** 助手页拍好、还没开问的那道题（照片 + 识别出的文字）。 */
+    var assistDraft by mutableStateOf<AssistDraft?>(null)
+    /** 列表的滚动位置（书架、每本错题本各一份）：离开时记下，回来接着看。 */
+    val scroll = mutableMapOf<String, Pair<Int, Int>>()
     val stack = mutableStateListOf<Route>()
     var flash by mutableStateOf<String?>(null)
     var flashSeq by mutableIntStateOf(0)

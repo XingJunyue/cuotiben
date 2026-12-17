@@ -91,6 +91,8 @@ class Prefs(ctx: Context) {
     var notebookMeta: String get() = _nbMeta.v; set(x) = _nbMeta.set(x)
     private val _nbError = S("nbError", "")
     var notebookError: String get() = _nbError.v; set(x) = _nbError.set(x)
+    private val _freeChats = S("freeChats", "[]") // 「助手」栏随手问的元数据（见 FreeChat）
+    var freeChatsJson: String get() = _freeChats.v; set(x) = _freeChats.set(x)
     private val _lastAsk = S("lastAsk", "")
     var lastAskId: String get() = _lastAsk.v; set(x) = _lastAsk.set(x)
 
