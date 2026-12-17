@@ -7,6 +7,7 @@ import app.cuotiben.assist.Agent
 import app.cuotiben.assist.ToolExecutor
 import app.cuotiben.assist.ToolOutcome
 import app.cuotiben.data.ChatMsg
+import app.cuotiben.data.Codec
 import app.cuotiben.data.Draft
 import app.cuotiben.data.FreeChat
 import app.cuotiben.data.Question
@@ -182,7 +183,7 @@ class AgentLoopTest {
         assertEquals("已经帮你标好了。", msgs[2].content)
         assertFalse("对话里不存原始工具 JSON", msgs.any { it.content.contains("tool_call") || it.content.contains("\"mastered\"") })
         // 对话随题目同步：Drive 文件里的 chat 只有可读文字
-        val json = app.cuotiben.data.Codec.toJson(repo.dao.get(q.id)!!, emptyList(), msgs)
+        val json = Codec.toJson(repo.dao.get(q.id)!!, emptyList(), msgs)
         assertEquals("action", json.getJSONArray("chat").getJSONObject(1).getString("k"))
 
         // 撤销
