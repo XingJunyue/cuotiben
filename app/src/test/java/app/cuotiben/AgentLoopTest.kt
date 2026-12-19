@@ -179,7 +179,7 @@ class AgentLoopTest {
         assertEquals(listOf("user", "assistant", "assistant"), msgs.map { it.role })
         val action = msgs[1]
         assertEquals(Repo.CHAT_ACTION, action.kind)
-        assertEquals("已标为已掌握 · No. ${q.serial}", action.content)
+        assertEquals("已标为已掌握 · ${q.ref}", action.content)
         assertEquals("已经帮你标好了。", msgs[2].content)
         assertFalse("对话里不存原始工具 JSON", msgs.any { it.content.contains("tool_call") || it.content.contains("\"mastered\"") })
         // 对话随题目同步：Drive 文件里的 chat 只有可读文字

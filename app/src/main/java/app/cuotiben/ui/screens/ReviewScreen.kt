@@ -241,7 +241,7 @@ private fun ReviewCard(q: Question, revealed: Boolean) {
                 Column {
                     Spacer(Modifier.height(Space.s14)); Hairline()
                     if (q.wrongAnswer.isNotBlank()) { Spacer(Modifier.height(Space.s12)); HText("我的错解", Type.caps, color = c.secondary); RichText(q.wrongAnswer, color = c.warmInk) }
-                    Spacer(Modifier.height(Space.s12)); HText("正确答案", Type.caps, color = c.secondary)
+                    Spacer(Modifier.height(Space.s12)); HText(if (q.aiAnswer && q.correctAnswer.isNotBlank()) "正确答案 · AI 参考答案" else "正确答案", Type.caps, color = c.secondary)
                     if (q.correctAnswer.isBlank()) HText("（没有填写，对照照片或笔记）", Type.body)
                     else RichText(q.correctAnswer, style = Type.body.copy(fontWeight = Type.rowTitle.fontWeight))
                     if (q.causeList.isNotEmpty()) { Spacer(Modifier.height(Space.s12)); HText("错因 · " + q.causeList.joinToString("、"), Type.caps, color = c.secondary) }

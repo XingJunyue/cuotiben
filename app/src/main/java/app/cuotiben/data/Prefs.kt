@@ -117,6 +117,9 @@ class Prefs(ctx: Context) {
     /** 0.5.1：保存后让 AI 读图，把题干/我的错解/标准答案转成文字补进空栏（只在能看图的渠道上）。 */
     private val _aiAutoRead = B("aiAutoRead", true)
     var aiAutoRead: Boolean get() = _aiAutoRead.v; set(x) = _aiAutoRead.set(x)
+    /** 0.5.3：没有标准答案时，保存后让 AI 顺便给一份参考答案（默认开）。 */
+    private val _aiAutoAnswer = B("aiAutoAnswer", true)
+    var aiAutoAnswer: Boolean get() = _aiAutoAnswer.v; set(x) = _aiAutoAnswer.set(x)
 
     private val _aiChannels = S("aiChannels", "")
     val aiChannels: List<AiChannel> get() = AiChannels.decode(_aiChannels.v)

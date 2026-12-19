@@ -169,7 +169,7 @@ class SubjectTest {
             db.execSQL("INSERT INTO questions VALUES ('q1', 1, '数学', '题', 0, NULL, 0, '', '', '', '', '', '', '', 1, 1, 0, 0, NULL, 0, NULL, 0, 0.0, 0.0, 1, 0, 0, 0)")
             db.version = 1
         }
-        val room = Room.databaseBuilder(ctx, Db::class.java, name).addMigrations(Db.MIGRATION_1_2, Db.MIGRATION_2_3).build()
+        val room = Room.databaseBuilder(ctx, Db::class.java, name).addMigrations(*Db.ALL_MIGRATIONS).build()
         val all = room.dao().all()
         assertEquals(1, all.size)
         assertEquals("数学", all[0].subject)

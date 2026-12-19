@@ -13,7 +13,7 @@ object Codec {
         val imgs = q.imageList
         val cover = q.coverImage
         return JSONObject()
-            .put("v", VERSION).put("id", q.id).put("serial", q.serial).put("subject", q.subject).put("subjectId", q.subjectId)
+            .put("v", VERSION).put("id", q.id).put("serial", q.serial).put("sno", q.serial).put("legacySerial", q.legacySerial).put("aiAnswer", q.aiAnswer).put("subject", q.subject).put("subjectId", q.subjectId)
             // 旧版客户端只认单图：写封面图
             .put("text", q.text).put("hasImage", imgs.isNotEmpty()).put("imageDriveId", cover?.driveId ?: JSONObject.NULL)
             .put("images", JSONArray().apply { imgs.forEach { put(JSONObject().put("k", it.key).put("g", it.group).put("d", it.driveId ?: JSONObject.NULL)) } })
@@ -40,8 +40,13 @@ object Codec {
                 QImage(io.getString("k"), io.optString("g", QImage.Q).ifEmpty { QImage.Q }, d, d != null)
             }
         }
+        val sid = o.optString("subjectId", existing?.subjectId ?: "")
+        // 0.5.3 起文件里带科目内序号 sno；旧文件的 serial 是全局编号：记成 legacySerial，序号沿用本机的（同一科时），否则留 0 等重排
+        val hasNo = o.has("sno")
+        val no = if (hasNo) o.optInt("sno") else existing?.takeIf { it.subjectId == sid }?.serial ?: 0
+        val legacy = if (o.has("legacySerial")) o.optInt("legacySerial") else if (!hasNo) o.optInt("serial", existing?.legacySerial ?: 0) else existing?.legacySerial ?: 0
         val q = Question(
-            id = id, serial = o.optInt("serial", existing?.serial ?: 0), subject = o.optString("subject", "其他"), subjectId = o.optString("subjectId", existing?.subjectId ?: ""),
+            id = id, serial = no, subject = o.optString("subject", "其他"), subjectId = sid,
             text = o.optString("text"), hasImage = imgs?.isNotEmpty() ?: o.optBoolean("hasImage"), imageDriveId = str("imageDriveId"),
             imageUploaded = str("imageDriveId") != null,
             wrongAnswer = o.optString("wrongAnswer"), correctAnswer = o.optString("correctAnswer"), note = o.optString("note"),
@@ -53,6 +58,7 @@ object Codec {
             due = f.optLong("due"), lastReview = f.optLong("last"), reps = f.optInt("reps"), lapses = f.optInt("lapses"),
             errorCause = o.optString("errorCause"), archived = o.optBoolean("archived"), correctStreak = o.optInt("streak"),
             images = if (imgs == null) "" else QImage.encode(imgs),
+            legacySerial = legacy, aiAnswer = o.optBoolean("aiAnswer"),
         )
         val arr = o.optJSONArray("log") ?: JSONArray()
         val logs = (0 until arr.length()).map {

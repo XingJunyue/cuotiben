@@ -85,7 +85,7 @@ class AgentToolsTest {
         assertEquals(1, t.tool("search_questions", """{"mastered":true}""").first.getInt("total"))
         assertEquals(4, t.tool("search_questions", """{"mastered":false}""").first.getInt("total"))
         assertEquals(0, t.tool("search_questions", """{"from":"2000-01-01","to":"2000-01-02"}""").first.getInt("total"))
-        val one = t.tool("get_question", """{"no":${qs[2].serial}}""").first.getJSONObject("question")
+        val one = t.tool("get_question", """{"no":"${qs[2].ref}"}""").first.getJSONObject("question")
         assertEquals("求特征值", one.getString("text"))
         val subjects = t.tool("list_subjects").first.getJSONArray("subjects")
         assertEquals("高等数学", subjects.getJSONObject(0).getString("name"))
@@ -122,16 +122,19 @@ class AgentToolsTest {
         assertTrue(u.getBoolean("ok"))
         val after = repo.dao.get(qs[0].id)!!
         assertEquals("1", after.correctAnswer); assertEquals("等价无穷小", after.note); assertEquals("期中", after.tags); assertEquals("线性代数", after.subject)
-        assertTrue(uo.action!!.text.startsWith("已修改 No. ${qs[0].serial}"))
+        assertTrue(uo.action!!.text.startsWith("已修改 ${qs[0].ref}"))
+        assertEquals("换科目取新科目的下一个号", 2, repo.dao.get(qs[0].id)!!.serial)
+        assertEquals(2, u.getInt("no"))
         uo.action!!.undo!!()
         val back = repo.dao.get(qs[0].id)!!
         assertEquals("", back.correctAnswer); assertEquals("", back.note); assertEquals("高等数学", back.subject)
+        assertEquals("撤销放回原号", 1, back.serial)
 
         // 标为已掌握（1 道，不用确认）+ 撤销
         val (_, mo) = t.tool("set_mastered", """{"nos":[${qs[1].serial}],"mastered":true}""")
         assertTrue(repo.dao.get(qs[1].id)!!.archived)
         assertTrue(host.confirms.isEmpty())
-        assertEquals("已标为已掌握 · No. ${qs[1].serial}", mo.action!!.text)
+        assertEquals("已标为已掌握 · ${qs[1].ref}", mo.action!!.text)
         mo.action!!.undo!!()
         assertFalse(repo.dao.get(qs[1].id)!!.archived)
     }
@@ -141,9 +144,9 @@ class AgentToolsTest {
         val qs = seed(repo)
         val host = FakeHost(answer = false)
         val t = tools(repo, host)
-        val four = qs.take(4).joinToString(",") { "${it.serial}" }
+        val four = qs.take(4).joinToString(",") { "\"${it.ref}\"" }
         // 3 道以内不确认
-        t.tool("bulk_edit", """{"nos":[${qs[0].serial},${qs[1].serial},${qs[2].serial}],"add_tags":["期末"]}""")
+        t.tool("bulk_edit", """{"nos":["${qs[0].ref}","${qs[1].ref}","${qs[2].ref}"],"add_tags":["期末"]}""")
         assertTrue(host.confirms.isEmpty())
         // 超过 3 道：先确认；取消 = 什么都没改
         val (r, ro) = t.tool("set_mastered", """{"nos":[$four],"mastered":true}""")
@@ -160,11 +163,11 @@ class AgentToolsTest {
 
         // 删除：哪怕 1 道也要确认；取消不删
         host.answer = false
-        val (d0, _) = t.tool("delete_questions", """{"nos":[${qs[4].serial}]}""")
+        val (d0, _) = t.tool("delete_questions", """{"nos":["${qs[4].ref}"]}""")
         assertTrue(d0.getBoolean("cancelled"))
         assertTrue(repo.questions.first().any { it.id == qs[4].id })
         host.answer = true
-        val (_, del) = t.tool("delete_questions", """{"nos":[${qs[4].serial}]}""")
+        val (_, del) = t.tool("delete_questions", """{"nos":["${qs[4].ref}"]}""")
         assertEquals(4, host.confirms.size)
         assertFalse("删除后先藏起来", repo.questions.first().any { it.id == qs[4].id })
         assertEquals(AppTools.DELETE_UNDO_MS, del.action!!.undoTtlMs)
@@ -297,7 +300,7 @@ class AgentToolsTest {
         // 跳转
         t.tool("open_page", """{"page":"notebook","subject":"线性代数"}""")
         assertEquals(AgentNav.Book("线性代数"), host.navs.last())
-        t.tool("open_page", """{"page":"question","no":${qs[3].serial}}""")
+        t.tool("open_page", """{"page":"question","no":"${qs[3].ref}"}""")
         assertEquals(AgentNav.Question(qs[3].id), host.navs.last())
         t.tool("open_page", """{"page":"backup"}""")
         assertEquals(AgentNav.Page("backup"), host.navs.last())

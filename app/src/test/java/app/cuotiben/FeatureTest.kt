@@ -53,7 +53,7 @@ class FeatureTest {
             db.execSQL("INSERT INTO questions VALUES ('q1', 1, '数学', 's1', '题', 1, 'drv-1', 1, '', '', '', '', '', '', '', 1, 1, 0, 0, NULL, 0, NULL, 0, 0.0, 0.0, 1, 0, 0, 0)")
             db.version = 2
         }
-        val room = Room.databaseBuilder(app, Db::class.java, name).addMigrations(Db.MIGRATION_1_2, Db.MIGRATION_2_3).build()
+        val room = Room.databaseBuilder(app, Db::class.java, name).addMigrations(*Db.ALL_MIGRATIONS).build()
         val q = room.dao().get("q1")!!
         assertEquals("", q.errorCause); assertFalse(q.archived); assertEquals(0, q.correctStreak); assertEquals("", q.images)
         // 旧单图读成一张「题干」图，文件名主体 = 题目 id

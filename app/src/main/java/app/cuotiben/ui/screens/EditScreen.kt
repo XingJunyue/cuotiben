@@ -67,6 +67,8 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
     var more by remember { mutableStateOf(false) }
     var startDraft by remember { mutableStateOf<Draft?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
+    // 打开时答案栏是 AI 参考答案（原文）：没改动就照旧标着
+    var aiAnswerText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(id) {
         if (id != null) {
@@ -75,6 +77,7 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
                 d = Draft(q.id, q.subject, q.text, q.wrongAnswer, q.correctAnswer, q.note, q.tags.replace(",", "，"), q.knowledge.replace(",", "，"),
                     subjectId = q.subjectId, errorCause = q.errorCause, keepImages = q.imageList)
                 existing = q.imageList
+                aiAnswerText = q.correctAnswer.takeIf { q.aiAnswer }
                 more = listOf(q.wrongAnswer, q.correctAnswer, q.note, q.tags, q.knowledge).any { it.isNotBlank() }
                 q.imageList.forEach { img -> repo.loadThumb(q, img)?.let { thumbs[img.key] = it } }
             }
@@ -244,7 +247,7 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
                 SettingRow("补充错解、答案、笔记", if (filled > 0) "已填 $filled 项 · 点开查看" else "可选：我的错解、正确答案、笔记、标签、知识点") { more = true }
             } else {
                 LineField("我的错解", d.wrongAnswer, { d = d.copy(wrongAnswer = it) }, placeholder = "当时怎么写的")
-                LineField("正确答案", d.correctAnswer, { d = d.copy(correctAnswer = it) }, placeholder = "标准答案或订正；公式可写 \$x^2\$")
+                LineField(if (aiAnswerText != null && d.correctAnswer.trim() == aiAnswerText) "正确答案 · AI 参考答案" else "正确答案", d.correctAnswer, { d = d.copy(correctAnswer = it) }, placeholder = "标准答案或订正；公式可写 \$x^2\$")
                 LineField("笔记", d.note, { d = d.copy(note = it) }, placeholder = "为什么错、下次注意什么", style = Type.hand)
                 LineField("标签", d.tags, { d = d.copy(tags = it) }, placeholder = "期中卷，第三章（逗号分隔）", singleLine = true)
                 LineField("知识点", d.knowledge, { d = d.copy(knowledge = it) }, placeholder = if (repo.prefs.aiConfigured && repo.prefs.aiAutoTag) "留空则保存后自动识别" else "特征值，相似对角化", singleLine = true)

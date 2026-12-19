@@ -78,6 +78,7 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
     var askStatus by remember { mutableStateOf("") }
     var tagBusy by remember { mutableStateOf(false) }
     var readBusy by remember { mutableStateOf(false) }
+    var answerBusy by remember { mutableStateOf(false) }
     val now = System.currentTimeMillis()
     val eod = Analysis.startOfDay(now) + Fsrs.DAY
 
@@ -219,7 +220,22 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
             }
             if (q.text.isNotBlank()) { SectionHead("题目"); RichText(q.text) }
             if (q.wrongAnswer.isNotBlank()) { SectionHead("我的错解"); RichText(q.wrongAnswer, color = c.warmInk) }
-            if (q.correctAnswer.isNotBlank()) { SectionHead("正确答案"); RichText(q.correctAnswer) }
+            if (q.correctAnswer.isNotBlank()) {
+                // AI 给的参考答案带一个小标记；用户改过答案标记就没了
+                SectionHead("正确答案", if (q.aiAnswer) "AI 参考答案" else null); RichText(q.correctAnswer)
+            } else if (repo.canAiAnswer(q)) {
+                // 0.5.3：没有答案时一个小入口，让 AI 给一份参考答案
+                Spacer(Modifier.height(Space.s10))
+                if (answerBusy) LoadingDots(Modifier.padding(vertical = Space.s10))
+                else TextLink("让 AI 给答案") {
+                    answerBusy = true
+                    scope.launch {
+                        val r = runCatching { repo.aiAnswer(q.id) }
+                        answerBusy = false
+                        nav.say(r.fold({ if (it) "已填上参考答案，记得核对" else "AI 没给出答案" }, { (it as? HttpError)?.friendly() ?: "没拿到答案" }))
+                    }
+                }
+            }
             SectionHead("知识点", if (q.knowledgeList.isEmpty()) "未标注" else "${q.knowledgeList.size} 个")
             if (q.knowledgeList.isNotEmpty()) HText(q.knowledgeList.joinToString("、"), Type.rowTitle)
             if (repo.prefs.aiConfigured) {

@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 @Entity(tableName = "questions", indices = [Index("due"), Index("subject")])
 data class Question(
     @PrimaryKey val id: String,
+    /** 0.5.3 起是科目内序号（每科各自从 1 编号，显示成「No. N」）；0 = 还没编号（启动/同步后补上）。 */
     val serial: Int,
     /** 显示用的科目名（冗余存一份，改名时批量更新）；归属以 [subjectId] 为准。 */
     val subject: String,
@@ -47,6 +48,11 @@ data class Question(
     @ColumnInfo(defaultValue = "0") val correctStreak: Int = 0,
     /** 一题多图（JSON，见 [QImage]）；为空串时按旧版单图字段（hasImage/imageDriveId）理解。 */
     @ColumnInfo(defaultValue = "''") val images: String = "",
+    // —— 0.5.3 ——
+    /** 0.5.3 之前的全局编号（早先传进笔记本的 PDF 抬头印的是它）；0 = 没有。 */
+    @ColumnInfo(defaultValue = "0") val legacySerial: Int = 0,
+    /** 正确答案栏是 AI 给的参考答案（用户改过答案就清掉）。 */
+    @ColumnInfo(defaultValue = "0") val aiAnswer: Boolean = false,
 ) {
     val card get() = Card(state, stability, difficulty, due, lastReview, reps, lapses)
     val tagList get() = splitList(tags)
@@ -58,7 +64,9 @@ data class Question(
     /** 封面图：优先题干图。 */
     val coverImage: QImage? get() = imageList.let { l -> l.firstOrNull { it.group == QImage.Q } ?: l.firstOrNull() }
     val title: String get() = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.let { LatexPlain.toPlain(it) } ?: if (hasImage) "拍照题 No. $serial" else "No. $serial"
-    fun withCard(c: Card) = copy(state = c.state, stability = c.stability, difficulty = c.difficulty, due = c.due, lastReview = c.lastReview, reps = c.reps, lapses = c.lapses)
+    /** 带科目的题号（每科各自编号，跨科提到时用）：「高等数学 No. 3」。 */
+    val ref: String get() = "$subject No. $serial".trim()
+        fun withCard(c: Card) = copy(state = c.state, stability = c.stability, difficulty = c.difficulty, due = c.due, lastReview = c.lastReview, reps = c.reps, lapses = c.lapses)
 }
 
 @Entity(tableName = "reviews", indices = [Index("questionId"), Index("at")])
@@ -117,6 +125,17 @@ interface QDao {
 
     @Query("SELECT COALESCE(MAX(serial), 0) FROM questions")
     suspend fun maxSerial(): Int
+
+    /** 这一科用过的最大号（含已删的，删除不回收号）；不算 [exceptId] 自己。 */
+    @Query("SELECT COALESCE(MAX(serial), 0) FROM questions WHERE subjectId = :sid AND id != :exceptId")
+    suspend fun maxNoIn(sid: String, exceptId: String): Int
+
+    @Query("SELECT COUNT(*) FROM questions WHERE subjectId = :sid AND id != :exceptId AND deleted = 0 AND serial = :no")
+    suspend fun noTaken(sid: String, no: Int, exceptId: String): Int
+
+    /** 只改编号（重排用；不动 updatedAt）。 */
+    @Query("UPDATE questions SET serial = :no, dirty = 1 WHERE id = :id")
+    suspend fun setNo(id: String, no: Int)
 
     @Query("SELECT * FROM questions WHERE deleted = 0 AND subjectId = :sid")
     suspend fun bySubject(sid: String): List<Question>
@@ -184,7 +203,7 @@ interface QDao {
     suspend fun moveChat(from: String, to: String)
 }
 
-@Database(entities = [Question::class, ReviewLog::class, ChatMsg::class], version = 3, exportSchema = false)
+@Database(entities = [Question::class, ReviewLog::class, ChatMsg::class], version = 4, exportSchema = false)
 abstract class Db : RoomDatabase() {
     abstract fun dao(): QDao
 
@@ -207,5 +226,18 @@ abstract class Db : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_chat_questionId` ON `chat` (`questionId`)")
             }
         }
+
+        /**
+         * 0.5.3：每科独立题号。旧的全局编号存进 legacySerial（笔记本里早先的 PDF 用它对应），
+         * serial 清零，启动时按科目、记录时间重排成 1、2、3…（[Repo.renumber]）。另加「AI 参考答案」标记。
+         */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE questions ADD COLUMN legacySerial INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE questions ADD COLUMN aiAnswer INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE questions SET legacySerial = serial, serial = 0")
+            }
+        }
+        val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
     }
 }

@@ -43,7 +43,9 @@ data class Draft(
 )
 
 /** AI 归类结果。[subject] 一定是用户已有科目之一（或 null）；[newSubject] 是列表里没有时建议新建的名字。 */
-data class AiSuggestion(val subject: String?, val knowledge: List<String>, val newSubject: String?, val texts: AiTexts? = null)
+data class AiSuggestion(val subject: String?, val knowledge: List<String>, val newSubject: String?, val texts: AiTexts? = null,
+    /** 0.5.3：题目没有标准答案时 AI 给的参考答案（含简要步骤，LaTeX）；没要或没给为 null。 */
+    val answer: String? = null)
 
 /** AI 读图转出的文字（按图片分组：题干 / 我的解法 / 标准解答；公式为 LaTeX）。没读出来的为 null。 */
 data class AiTexts(val question: String?, val mine: String?, val answer: String?) {
@@ -54,7 +56,7 @@ data class AiTexts(val question: String?, val mine: String?, val answer: String?
 data class AiNote(val sug: AiSuggestion, val fromId: String?)
 
 class Repo(private val ctx: Context) {
-    val db = Room.databaseBuilder(ctx, Db::class.java, "cuotiben.db").addMigrations(Db.MIGRATION_1_2, Db.MIGRATION_2_3).build()
+    val db = Room.databaseBuilder(ctx, Db::class.java, "cuotiben.db").addMigrations(*Db.ALL_MIGRATIONS).build()
     val dao = db.dao()
     val prefs = Prefs(ctx)
     val images = ImageStore(ctx)
@@ -89,7 +91,12 @@ class Repo(private val ctx: Context) {
     val notices = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     // 必须放在上面这些字段之后：协程可能立刻在 IO 线程上跑
-    init { scope.launch { runCatching { initSubjects() }.onFailure { android.util.Log.w("Repo", "initSubjects failed", it) }; subjectsInitDone = true } }
+    init { scope.launch {
+        runCatching { initSubjects() }.onFailure { android.util.Log.w("Repo", "initSubjects failed", it) }
+        // 0.5.3：每科独立题号（升级后第一次启动把旧题按科目、记录时间排成 1、2、3…）
+        runCatching { renumber() }.onFailure { android.util.Log.w("Repo", "renumber failed", it) }
+        subjectsInitDone = true
+    } }
 
     private fun <T> editSubjects(f: (List<Subject>) -> Pair<List<Subject>, T>): T = synchronized(subjLock) {
         val (n, r) = f(prefs.subjects)
@@ -139,7 +146,7 @@ class Repo(private val ctx: Context) {
         val now = System.currentTimeMillis()
         for (q in dao.allIncludingDeleted()) {
             if (q.subjectId == id || (q.subjectId.isEmpty() && q.subject == old.name)) {
-                dao.upsert(q.copy(subject = n, subjectId = id, updatedAt = now, dirty = true))
+                dao.upsert(numbered(q, q.copy(subject = n, subjectId = id, updatedAt = now, dirty = true)))
             }
         }
         prefs.examSubjects = prefs.examSubjects.map { if (it == old.name) n else it }
@@ -160,10 +167,10 @@ class Repo(private val ctx: Context) {
         if (qs.isNotEmpty()) {
             val target = moveTo?.takeIf { it != id }?.let { subjectById(it) } ?: return@withContext false
             val now = System.currentTimeMillis()
-            for (q in qs) {
+            for (q in qs.sortedWith(compareBy<Question>({ it.createdAt }, { it.id }))) {
                 // 已在旧科目笔记本里的题，换科目后作为新题进新科目的笔记本
                 val mirrored = q.notebookPending || q.notebookSource != null
-                dao.upsert(q.copy(subjectId = target.id, subject = target.name, updatedAt = now, dirty = true,
+                dao.upsert(numbered(q, q.copy(subjectId = target.id, subject = target.name, updatedAt = now, dirty = true)).copy(
                     notebookPending = prefs.notebookEnabled && mirrored, notebookSource = if (prefs.notebookEnabled && mirrored) null else q.notebookSource))
             }
             if (prefs.lastSubjectId == id) prefs.lastSubjectId = target.id
@@ -233,6 +240,45 @@ class Repo(private val ctx: Context) {
         }
     }
 
+    // ——————————————— 题号（每科独立）———————————————
+
+    /**
+     * 新题、或换了科目的题：取新科目的下一个号（删掉的号不回收）。调用方显式改了号（撤销放回原科目）且那个号空着，就用它。
+     * 同一科里改内容不动号。
+     */
+    private suspend fun numbered(old: Question?, n: Question): Question {
+        if (n.deleted || n.subjectId.isEmpty()) return n
+        if (old != null && old.subjectId == n.subjectId && n.serial > 0) return n
+        val explicit = n.serial > 0 && (old == null || n.serial != old.serial)
+        if (explicit && dao.noTaken(n.subjectId, n.serial, n.id) == 0) return n
+        return n.copy(serial = dao.maxNoIn(n.subjectId, n.id) + 1)
+    }
+
+    /** 备份导入的题：号空着就沿用，撞号或没号就排到这科最后。 */
+    private suspend fun numberOnArrival(q: Question): Question {
+        if (q.deleted || q.subjectId.isEmpty()) return q
+        if (q.serial > 0 && dao.noTaken(q.subjectId, q.serial, q.id) == 0) return q
+        return q.copy(serial = dao.maxNoIn(q.subjectId, q.id) + 1)
+    }
+
+    /**
+     * 检查每一科的题号：有没编号的（升级、旧同步文件）或重号的（两台手机离线各记了一道）就把这一科按记录时间
+     * （同时刻按 id）重排成 1、2、3…——各台设备数据一样时算出的号也一样。号没问题的科目不动。返回改了几道。
+     */
+    internal suspend fun renumber(): Int = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            var n = 0
+            for ((_, list) in dao.allIncludingDeleted().filter { !it.deleted && it.subjectId.isNotEmpty() }.groupBy { it.subjectId }) {
+                val nos = list.map { it.serial }
+                if (nos.all { it > 0 } && nos.toSet().size == nos.size) continue
+                list.sortedWith(compareBy<Question>({ it.createdAt }, { it.id })).forEachIndexed { i, q ->
+                    if (q.serial != i + 1) { dao.setNo(q.id, i + 1); n++ }
+                }
+            }
+            n
+        }
+    }
+
     // ——————————————— 编辑 ———————————————
 
     /** [autoClassify]：保存后在后台让 AI 归类（只用于用户没自己挑科目的新题）。保存从不等 AI。 */
@@ -250,7 +296,7 @@ class Repo(private val ctx: Context) {
         val subj = d.subjectId.takeIf { it.isNotEmpty() }?.let { subjectById(it) } ?: ensureSubject(d.subject.ifBlank { "其他" })
         prefs.lastSubjectId = subj.id
         if (!prefs.subjectsSetupDone) prefs.subjectsSetupDone = true
-        val base = old ?: Question(id = id, serial = dao.maxSerial() + 1, subject = subj.name, subjectId = subj.id, createdAt = now, updatedAt = now, due = now)
+        val base = old ?: Question(id = id, serial = 0, subject = subj.name, subjectId = subj.id, createdAt = now, updatedAt = now, due = now)
         val q = base.copy(
             subject = subj.name, subjectId = subj.id, text = d.text.trim(), wrongAnswer = d.wrongAnswer.trim(),
             correctAnswer = d.correctAnswer.trim(), note = d.note.trim(),
@@ -259,7 +305,7 @@ class Repo(private val ctx: Context) {
             images = QImage.encode(allImgs), hasImage = allImgs.isNotEmpty(),
             imageDriveId = cover?.driveId, imageUploaded = allImgs.all { it.uploaded },
             updatedAt = now, dirty = true,
-        )
+        ).let { n -> n.copy(aiAnswer = old != null && keepAiFlag(old, n)) }
         // 只有进笔记本 PDF 的内容变了才重新排队（没改内容的保存不算一次修订）；从没进过笔记本的题照旧排队
         val requeue = prefs.notebookEnabled && (old == null || old.notebookSource == null || notebookContentChanged(old, q))
         // 删掉的图片：Drive 上的旧图一并删掉（后台）
@@ -270,7 +316,10 @@ class Repo(private val ctx: Context) {
         // 保存后的 AI 只走一次请求：归科目 + 知识点 + 读图转文字（只补空栏）。失败/超时安静放弃，保存从不等它。
         val wantSubject = autoClassify && prefs.aiConfigured && prefs.aiAutoSubject
         val wantTexts = prefs.aiConfigured && prefs.aiVision && prefs.aiAutoRead && (old == null || added.isNotEmpty()) && needsTexts(q)
-        if (wantSubject || wantTexts) scope.launch { runCatching { aiAfterSave(q.id, wantSubject, wantTexts) } }
+        // 没有标准答案：同一次请求顺便要一份参考答案（新题，或题目内容/图片变了才要，免得每次保存都问）
+        val contentChanged = old == null || added.isNotEmpty() || old.text != q.text
+        val wantAnswer = contentChanged && wantsAiAnswer(q)
+        if (wantSubject || wantTexts || wantAnswer) scope.launch { runCatching { aiAfterSave(q.id, wantSubject, wantTexts, wantAnswer) } }
         else if (prefs.aiConfigured && prefs.aiAutoTag && q.knowledge.isBlank()) scope.launch { runCatching { autoTag(q.id) } }
         dao.get(q.id) ?: q
     }
@@ -281,7 +330,7 @@ class Repo(private val ctx: Context) {
      */
     private suspend fun writeKeepingNotebook(q: Question, requeue: Boolean = false) = db.withTransaction {
         val fresh = dao.get(q.id)
-        dao.upsert(q.copy(
+        dao.upsert(numbered(fresh, q).copy(
             notebookPending = requeue || (fresh?.notebookPending ?: q.notebookPending),
             notebookSource = if (fresh != null) fresh.notebookSource else q.notebookSource,
         ))
@@ -311,7 +360,8 @@ class Repo(private val ctx: Context) {
     private suspend fun touch(id: String, f: (Question) -> Question) {
         val q = db.withTransaction {
             val q = dao.get(id) ?: return@withTransaction null
-            dao.upsert(f(q).copy(updatedAt = System.currentTimeMillis(), dirty = true, notebookPending = q.notebookPending, notebookSource = q.notebookSource))
+            val n = numbered(q, f(q)).let { it.copy(aiAnswer = keepAiFlag(q, it)) }
+            dao.upsert(n.copy(updatedAt = System.currentTimeMillis(), dirty = true, notebookPending = q.notebookPending, notebookSource = q.notebookSource))
             q
         } ?: return
         requestSync()
@@ -326,7 +376,7 @@ class Repo(private val ctx: Context) {
         val th = prefs.archiveAfter
         val archive = !q.archived && th > 0 && streak >= th
         writeKeepingNotebook(q.withCard(s.card).copy(updatedAt = now, dirty = true, correctStreak = streak, archived = q.archived || archive))
-        if (archive) notices.tryEmit("No. ${q.serial} 连续答对 $streak 次，已归档")
+        if (archive) notices.tryEmit("${q.ref} 连续答对 $streak 次，已归档")
         requestSync()
     }
 
@@ -569,6 +619,8 @@ class Repo(private val ctx: Context) {
                 }
             } else if (l.driveFileId == null) dao.upsert(l.copy(driveFileId = f.id))
         }
+        // 拉下来的题没号或撞号：这一科按记录时间重排（各台设备算出来一样），随后一起传上去
+        renumber()
         for (q in dao.dirty()) {
             val rf = byName["q_${q.id}.json"]
             if (rf != null && rf.updatedAt > q.updatedAt) continue
@@ -752,10 +804,11 @@ class Repo(private val ctx: Context) {
 
     fun markdown(q: Question): String = buildString {
         append("# 错题 No. ${q.serial} · ${q.subject}\n\n")
+        append("题目 id：${q.id}\n\n")
         append("记录日期：${day(q.createdAt)}\n\n")
         if (q.text.isNotBlank()) append("## 题目\n${q.text}\n\n") else append("## 题目\n（见同名图片来源）\n\n")
         if (q.wrongAnswer.isNotBlank()) append("## 我的错解\n${q.wrongAnswer}\n\n")
-        if (q.correctAnswer.isNotBlank()) append("## 正确答案\n${q.correctAnswer}\n\n")
+        if (q.correctAnswer.isNotBlank()) append(if (q.aiAnswer) "## 正确答案（AI 参考答案，未经核对）\n" else "## 正确答案\n").append("${q.correctAnswer}\n\n")
         if (q.note.isNotBlank()) append("## 笔记\n${q.note}\n\n")
         if (q.knowledgeList.isNotEmpty()) append("知识点：${q.knowledgeList.joinToString("、")}\n\n")
         if (q.causeList.isNotEmpty()) append("错因：${q.causeList.joinToString("、")}\n\n")
@@ -835,8 +888,12 @@ class Repo(private val ctx: Context) {
      */
     fun askPrompt(q: Question, sourceTitle: String? = null): String = buildString {
         val head = "No. ${q.serial}  ${q.subject}".trim()
-        if (!sourceTitle.isNullOrBlank()) append("请看笔记本来源「$sourceTitle」里抬头印着「$head」的那一页（错题 No. ${q.serial}），帮我：\n")
-        else append("请在笔记本来源里找抬头印着「$head」的那一页（错题 No. ${q.serial}），帮我：\n")
+        // 0.5.3 起每科独立编号；早先传上去的 PDF 抬头印的是旧的全局编号，一并写上，再带上题目 id（新 PDF 每页印着 id 前 8 位）
+        val legacy = q.legacySerial.takeIf { it > 0 && it != q.serial && q.notebookSource != null }
+        val alt = if (legacy != null) "或「No. $legacy  ${q.subject}」（旧编号）" else ""
+        val ref = "${q.subject} 错题 No. ${q.serial}，题目 id ${q.id.take(8)}"
+        if (!sourceTitle.isNullOrBlank()) append("请看笔记本来源「$sourceTitle」里抬头印着「$head」$alt 的那一页（$ref），帮我：\n")
+        else append("请在笔记本来源里找抬头印着「$head」$alt 的那一页（$ref），帮我：\n")
         append("1. 指出我的错解错在哪里；2. 给出正确思路与关键步骤；3. 总结考查的知识点和易错点。\n")
         append("如果来源里没找到这一页，就以下面附的题目内容为准：\n\n")
         append(markdown(q))
@@ -957,7 +1014,7 @@ class Repo(private val ctx: Context) {
         append("学科：${q.subject}\n")
         append("题目：${q.text.ifBlank { "（见图片）" }}\n")
         if (q.wrongAnswer.isNotBlank()) append("学生的错误答案：${q.wrongAnswer}\n")
-        if (q.correctAnswer.isNotBlank()) append("正确答案：${q.correctAnswer}\n")
+        if (q.correctAnswer.isNotBlank()) append(if (q.aiAnswer) "参考答案（AI 生成，未经核对）：" else "正确答案：").append("${q.correctAnswer}\n")
         if (q.note.isNotBlank()) append("学生笔记：${q.note}\n")
         if (q.causeList.isNotEmpty()) append("学生自己标的错因：${q.causeList.joinToString("、")}\n")
     }
@@ -1169,14 +1226,14 @@ class Repo(private val ctx: Context) {
         append(AGENT_RULES)
         append("\n今天是 ${day(System.currentTimeMillis())}。学生的科目：${prefs.subjects.joinToString("、") { it.name }.ifEmpty { "（还没有）" }}。")
         if (free) append("\n这是一串「随手问」，还没记进错题本。学生说「存成错题」「记下来」之类时，调用 create_question（from_conversation=true），并根据对话填好题目、正确答案、错因、知识点和科目。")
-        else append("\n当前对话所在的题是 No. ${q.serial}（${q.subject}）。学生说「这道题」时就指它，调用工具时不填编号默认就是它。")
+        else append("\n当前对话所在的题是 No. ${q.serial}（${q.subject}；每科各自编号）。学生说「这道题」时就指它，调用工具时不填编号默认就是它；只写数字编号时默认指${q.subject}这一科。")
     }
 
     /** 改一道题（整行读-改-写在一个事务里）；进笔记本的内容变了就排队重传。返回改之前的那一行。 */
     internal suspend fun editQuestion(id: String, f: (Question) -> Question): Question? = withContext(Dispatchers.IO) {
         val old = db.withTransaction {
             val q = dao.get(id) ?: return@withTransaction null
-            val n = f(q).copy(updatedAt = maxOf(System.currentTimeMillis(), q.updatedAt + 1), dirty = true)
+            val n = numbered(q, f(q)).let { it.copy(aiAnswer = keepAiFlag(q, it)) }.copy(updatedAt = maxOf(System.currentTimeMillis(), q.updatedAt + 1), dirty = true)
             val requeue = prefs.notebookEnabled && notebookContentChanged(q, n)
             dao.upsert(n.copy(notebookPending = requeue || q.notebookPending, notebookSource = q.notebookSource))
             q
@@ -1190,7 +1247,8 @@ class Repo(private val ctx: Context) {
         editQuestion(old.id) { cur ->
             cur.copy(subject = old.subject, subjectId = old.subjectId, text = old.text, wrongAnswer = old.wrongAnswer, correctAnswer = old.correctAnswer,
                 note = old.note, tags = old.tags, knowledge = old.knowledge, errorCause = old.errorCause, archived = old.archived,
-                correctStreak = old.correctStreak, similar = old.similar, deleted = old.deleted).withCard(old.card)
+                correctStreak = old.correctStreak, similar = old.similar, deleted = old.deleted,
+                serial = if (cur.subjectId != old.subjectId) old.serial else cur.serial, aiAnswer = old.aiAnswer).withCard(old.card)
         }
     }
 
@@ -1239,7 +1297,7 @@ class Repo(private val ctx: Context) {
             if (l.any { it.id == sn.subject.id } || Subjects.findByName(l, sn.subject.name) != null) l to Unit
             else l.toMutableList().apply { add(sn.index.coerceIn(0, size), sn.subject) } to Unit
         }
-        for (old in sn.questions) editQuestion(old.id) { cur -> cur.copy(subjectId = old.subjectId, subject = old.subject) }
+        for (old in sn.questions) editQuestion(old.id) { cur -> cur.copy(subjectId = old.subjectId, subject = old.subject, serial = old.serial) }
         for (old in sn.questions) dao.setNotebookState(old.id, old.notebookPending, old.notebookSource)
         val oldExams = Exam.decode(sn.examsJson).associateBy { it.id }
         prefs.examsJson = Exam.encode(prefs.exams.map { e -> oldExams[e.id]?.let { e.copy(subjects = it.subjects) } ?: e })
@@ -1466,9 +1524,10 @@ class Repo(private val ctx: Context) {
      * 一次请求：归科目 + 知识点；[readGroups] 不空时顺便把这些分组的图转成文字（texts）。
      * [images] = (分组, JPEG base64)，按顺序附上。带图失败（模型不支持看图等）时退回纯文字再试一次（只归类）。
      */
-    private suspend fun analyze(text: String, images: List<Pair<String, String>>, readGroups: List<String>, timeoutMs: Long): AiSuggestion = withContext(Dispatchers.IO) {
+    private suspend fun analyze(text: String, images: List<Pair<String, String>>, readGroups: List<String>, timeoutMs: Long,
+                                wantAnswer: Boolean = false, answerWithoutImages: Boolean = false): AiSuggestion = withContext(Dispatchers.IO) {
         val names = prefs.subjects.map { it.name }
-        val system = analyzeSystem(readGroups)
+        val system = analyzeSystem(readGroups, wantAnswer)
         val user = "学生的科目列表：" + JSONArray(names).toString() + "\n" + text.ifBlank { "题目：（见图片）" } +
             (if (images.size > 1 || readGroups.isNotEmpty()) "\n附图依次是：" + images.mapIndexed { i, (g, _) -> "图${i + 1}=${QImage.label(g)}" }.joinToString("，") else "")
         val start = System.currentTimeMillis()
@@ -1478,7 +1537,7 @@ class Repo(private val ctx: Context) {
             val left = timeoutMs - (System.currentTimeMillis() - start)
             val visionRejected = images.isNotEmpty() && e is HttpError && e.code in 400..499 && e.code != 401 && e.code != 403 && e.code != 429
             if (!visionRejected || left < 1500) throw e
-            ai().complete(analyzeSystem(emptyList()), user, emptyList(), minOf(left, AI_CLASSIFY_TIMEOUT_MS))
+            ai().complete(analyzeSystem(emptyList(), wantAnswer && answerWithoutImages), user, emptyList(), minOf(left, if (wantAnswer && answerWithoutImages) AI_READ_TIMEOUT_MS else AI_CLASSIFY_TIMEOUT_MS))
         }
         parseSuggestion(out, names)
     }
@@ -1499,6 +1558,13 @@ class Repo(private val ctx: Context) {
      */
     suspend fun classifyAfterSave(id: String) = aiAfterSave(id, wantSubject = true, wantTexts = false)
 
+    /** 能不能让 AI 给参考答案：答案栏空着，有题目文字或图；有图时渠道得能看图。 */
+    fun canAiAnswer(q: Question): Boolean = prefs.aiConfigured && q.correctAnswer.isBlank() &&
+        (if (q.imageList.isEmpty()) q.text.isNotBlank() else prefs.aiVision)
+
+    /** 保存后自动要参考答案：开关开着（默认开）且 [canAiAnswer]。 */
+    fun wantsAiAnswer(q: Question): Boolean = prefs.aiAutoAnswer && canAiAnswer(q)
+
     /** 每个分组第一张图（题干→我的解法→标准解答），给 AI 读图。 */
     private suspend fun groupImages(q: Question): List<Pair<String, String>> = QImage.groups.mapNotNull { g ->
         val img = q.imageList.firstOrNull { it.group == g } ?: return@mapNotNull null
@@ -1511,15 +1577,19 @@ class Repo(private val ctx: Context) {
      * 保存后的后台 AI（一次请求）：[wantSubject] 归科目（新题、用户没自己挑时），[wantTexts] 把图转成文字填进空着的栏。
      * 只补空栏，不覆盖用户已填的内容；失败/超时什么都不改，也不提示。
      */
-    suspend fun aiAfterSave(id: String, wantSubject: Boolean, wantTexts: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun aiAfterSave(id: String, wantSubject: Boolean, wantTexts: Boolean, wantAnswer: Boolean = false) = withContext(Dispatchers.IO) {
         val q = dao.get(id) ?: return@withContext
         val read = if (wantTexts) textGroups(q) else emptyList()
+        val answer = wantAnswer && canAiAnswer(q)
         val imgs = if (prefs.aiVision) (if (read.isNotEmpty()) groupImages(q) else listOfNotNull(imgB64(q)?.let { QImage.Q to it })) else emptyList()
         val sug = runCatching {
             analyze(draftText(null, q.text, q.wrongAnswer, q.correctAnswer), imgs, if (imgs.isEmpty()) emptyList() else read,
-                if (read.isNotEmpty() && imgs.isNotEmpty()) AI_READ_TIMEOUT_MS else AI_CLASSIFY_TIMEOUT_MS)
+                if ((read.isNotEmpty() && imgs.isNotEmpty()) || answer) AI_READ_TIMEOUT_MS else AI_CLASSIFY_TIMEOUT_MS,
+                wantAnswer = answer, answerWithoutImages = q.text.isNotBlank())
         }.onFailure { android.util.Log.w("Repo", "ai after save failed: ${it.javaClass.simpleName}") }.getOrNull() ?: return@withContext
         sug.texts?.takeIf { read.isNotEmpty() && !it.isEmpty }?.let { t -> touchIfChanged(id) { fillBlanks(it, t) } }
+        // 读图没读出标准答案（或没有答案图）时才用参考答案；用户这期间填了答案就不动
+        if (answer) sug.answer?.let { a -> touchIfChanged(id) { withAiAnswer(it, a) } }
         if (!wantSubject) {
             if (prefs.aiAutoTag && sug.knowledge.isNotEmpty()) touchIfChanged(id) { if (it.knowledge.isBlank()) it.copy(knowledge = joinList(sug.knowledge)) else it }
             return@withContext
@@ -1534,11 +1604,27 @@ class Repo(private val ctx: Context) {
         if (sug.knowledge.isNotEmpty() && cur.knowledge.isBlank()) touch(id) { it.copy(knowledge = joinList(sug.knowledge)) }
         if (target != null || sug.newSubject != null) aiNotes[id] = AiNote(sug, fromId)
         when {
-            fromId != null -> notices.tryEmit("AI 把 No. ${cur.serial} 归到了「${target!!.name}」")
+            fromId != null -> notices.tryEmit("AI 把这道题归到了「${target!!.name}」（No. ${dao.get(id)?.serial ?: cur.serial}）")
             target == null && sug.newSubject != null -> notices.tryEmit("AI 建议新建科目「${sug.newSubject}」，可在题目详情里一键新建")
             else -> {}
         }
         Unit
+    }
+
+    /**
+     * 详情页「让 AI 给答案」：答案栏空着时要一份参考答案填进去（标成 AI 参考答案）。
+     * 返回 true = 填上了；false = 没给出 / 答案栏已经有内容；请求失败抛出（界面给一句提示）。
+     */
+    suspend fun aiAnswer(id: String): Boolean = withContext(Dispatchers.IO) {
+        val q = dao.get(id) ?: return@withContext false
+        if (!canAiAnswer(q)) return@withContext false
+        val imgs = if (prefs.aiVision) groupImages(q).filter { it.first != QImage.MINE } else emptyList()
+        val sug = analyze(draftText(null, q.text, q.wrongAnswer, q.correctAnswer), imgs, emptyList(), AI_READ_TIMEOUT_MS,
+            wantAnswer = true, answerWithoutImages = q.text.isNotBlank())
+        val a = sug.answer ?: return@withContext false
+        var filled = false
+        touchIfChanged(id) { cur -> withAiAnswer(cur, a).also { filled = it.aiAnswer && !cur.aiAnswer } }
+        filled
     }
 
     /** 详情页「AI 识题」：把还空着的栏用图片补上。返回补上的栏数；失败抛出（界面给一句提示）。 */
@@ -1548,10 +1634,11 @@ class Repo(private val ctx: Context) {
         if (read.isEmpty() || !prefs.aiVision) return@withContext 0
         val imgs = groupImages(q)
         if (imgs.isEmpty()) return@withContext 0
-        val sug = analyze(draftText(null, q.text, q.wrongAnswer, q.correctAnswer), imgs, read, AI_READ_TIMEOUT_MS)
-        val t = sug.texts ?: return@withContext 0
+        val answer = prefs.aiAutoAnswer && q.correctAnswer.isBlank()
+        val sug = analyze(draftText(null, q.text, q.wrongAnswer, q.correctAnswer), imgs, read, AI_READ_TIMEOUT_MS, wantAnswer = answer)
         var n = 0
-        touchIfChanged(id) { cur -> fillBlanks(cur, t).also { f -> n = filledCount(cur, f) } }
+        sug.texts?.let { t -> touchIfChanged(id) { cur -> fillBlanks(cur, t).also { f -> n = filledCount(cur, f) } } }
+        if (answer) sug.answer?.let { a -> touchIfChanged(id) { cur -> withAiAnswer(cur, a).also { f -> if (f.aiAnswer && !cur.aiAnswer) n++ } } }
         if (sug.knowledge.isNotEmpty()) touchIfChanged(id) { if (it.knowledge.isBlank()) it.copy(knowledge = joinList(sug.knowledge)) else it }
         n
     }
@@ -1642,6 +1729,8 @@ class Repo(private val ctx: Context) {
             dao.replaceWithLogs(imported, dec.logs)
             dec.chat?.let { dao.replaceChat(q.id, it) }
             adoptSubject(imported)
+            // 备份里的号在本机撞了（或没号）：排到这一科最后
+            dao.get(q.id)?.let { cur -> val fixed = numberOnArrival(cur); if (fixed.serial != cur.serial) dao.setNo(cur.id, fixed.serial) }
             n++
         }
         val free = root.optJSONArray("freeChats") ?: JSONArray()
@@ -1664,22 +1753,38 @@ class Repo(private val ctx: Context) {
         /** AI 归类最多等这么久（毫秒）；超时就不归类，保存不受影响。 */
         const val AI_CLASSIFY_TIMEOUT_MS = 8000L
         /** 读图转文字（连同归类）最多等这么久；在后台，超时就安静放弃。 */
-        const val AI_READ_TIMEOUT_MS = 45_000L
+        const val AI_READ_TIMEOUT_MS = 60_000L
 
         private fun groupKey(g: String) = when (g) { QImage.MINE -> "my_answer"; QImage.ANS -> "answer"; else -> "question" }
 
         /** 归类（+ 读图）的系统提示。[readGroups] 为要转成文字的图片分组。 */
-        fun analyzeSystem(readGroups: List<String>): String {
+        fun analyzeSystem(readGroups: List<String>, wantAnswer: Boolean = false): String {
             val base = "你是大学课程助教，负责把错题归到学生自己的科目里。只输出一个 JSON 对象，不要任何其他文字，格式：" +
                 "{\"subject\": \"从给定科目列表中原样选一个最合适的；都不合适就填 null\", " +
                 "\"knowledge_points\": [\"1 到 4 个考查的知识点，每个不超过 12 个字\"], " +
-                "\"new_subject_suggestion\": \"只有列表里没有合适科目时才填一个简短的新科目名（如 复变函数），否则省略\""
-            if (readGroups.isEmpty()) return "$base}"
+                "\"new_subject_suggestion\": \"只有列表里没有合适科目时才填一个简短的新科目名（如 复变函数），否则省略\"" +
+                (if (wantAnswer) ", \"reference_answer\": \"这道题的参考答案\"" else "")
+            val answerRule = if (!wantAnswer) "" else "\nreference_answer 的要求：学生没有标准答案，请你认真解这道题（学生的错误答案只作参考，不要照抄）。" +
+                "先写最终答案，再用 2 到 6 步写出关键步骤，简明扼要；数学式一律用 LaTeX（行内 \$...\$，独立公式 \$\$...\$\$），JSON 里的反斜杠要写成 \\\\，换行写成 \\n；" +
+                "题目看不清、缺条件或没有把握时填 null。"
+            if (readGroups.isEmpty()) return "$base}$answerRule"
             val keys = readGroups.joinToString(", ") { g -> "\"${groupKey(g)}\": \"${QImage.label(g)}图里的全部文字\"" }
             return "$base, \"texts\": {$keys}}\n" +
                 "texts 的要求：只按对应分组的图片逐字转写（题干图→question，我的解法图→my_answer，标准解答图→answer），不要解题、不要补充、不要改正；" +
-                "保留原有分行和小题编号；数学式一律用 LaTeX（行内 \$...\$，独立公式 \$\$...\$\$）；看不清或没有该分组的图就填 null。"
+                "保留原有分行和小题编号；数学式一律用 LaTeX（行内 \$...\$，独立公式 \$\$...\$\$）；看不清或没有该分组的图就填 null。" + answerRule
         }
+
+        /** 答案栏空着才填 AI 参考答案并打上标记；用户已填的答案一个字都不动。 */
+        fun withAiAnswer(q: Question, answer: String?): Question {
+            val a = answer?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return q
+            return if (q.correctAnswer.isNotBlank()) q else q.copy(correctAnswer = a, aiAnswer = true)
+        }
+
+        /**
+         * 改完之后还算不算「AI 参考答案」：答案被改了（或清空）就去掉标记；调用方显式改了标记（撤销）以它为准。
+         */
+        fun keepAiFlag(old: Question, new: Question): Boolean =
+            new.aiAnswer && new.correctAnswer.isNotBlank() && (new.correctAnswer == old.correctAnswer || new.aiAnswer != old.aiAnswer)
 
         /** 这道题有图、但对应文字栏还空着的分组（只有这些需要 AI 读）。 */
         fun textGroups(q: Question): List<String> = QImage.groups.filter { g ->
@@ -1737,7 +1842,8 @@ class Repo(private val ctx: Context) {
             var newSub = str("new_subject_suggestion")?.let { Subjects.norm(it).take(20) }
             if (match == null && newSub == null && raw != null) newSub = Subjects.norm(raw).take(20)
             if (newSub != null && names.any { it == newSub }) newSub = null
-            return AiSuggestion(match, kps, newSub, parseTexts(o))
+            val ans = str("reference_answer") ?: str("answer")?.takeIf { o.opt("answer") is String }
+            return AiSuggestion(match, kps, newSub, parseTexts(o), ans)
         }
 
         const val CHAT_EXPLAIN = "explain"; const val CHAT_SIMILAR = "similar"; const val CHAT_REPHRASE = "rephrase"; const val CHAT_GOTIT = "gotit"
@@ -1751,7 +1857,7 @@ class Repo(private val ctx: Context) {
         /** 助手能操作 App 时附在系统提示后面的规则。 */
         const val AGENT_RULES = "\n\n【你还能操作错题本 App】你可以调用提供的工具：查错题、看统计和弱点、看今天要复习的、记新错题、改题、标已掌握、开始复习、出同类题考学生并记录熟练度、管理考试和科目、导出 PDF、传到笔记本、同步、恢复备份、打开页面。规则：\n" +
             "1. 查询类工具可以主动用来回答问题；会改动数据的工具，只在学生明确要求（或明确同意你的提议）时才用。\n" +
-            "2. 提到题目用「No. 编号」；不知道编号先查，绝不编造编号或题目内容。\n" +
+            "2. 题号每科各自从 1 编（不同科目可能都有 No. 3）：提到题目用「科目 No. 编号」，调用工具时也这样写（或用工具返回的 id）；不知道编号先查，绝不编造编号或题目内容。正确答案标着 AI 参考答案的，是 AI 生成、未经核对的，讲题时留意可能有错。\n" +
             "3. 删除、一次改 3 道以上、删科目、恢复备份时 App 会弹确认卡片，你照常调用即可；返回 cancelled 就说明学生取消了，没有做。\n" +
             "4. 做完后用一两句话说明结果。App 会在对话里显示带「撤销」的操作记录，不用重复细节。\n" +
             "5. 出同类题考学生：先调用 start_quiz 拿到原题，自己出一道考查同一方法的新题（不给答案），等学生作答后判断对错并讲评，再调用 record_review 记录熟练度（again 不会 / hard 模糊 / good 会了 / easy 很熟）。\n" +
@@ -1781,7 +1887,7 @@ class Repo(private val ctx: Context) {
                 append("【题目信息】\n学科：${q.subject.ifBlank { "（未定，按题目判断）" }}\n")
                 append("题目：${q.text.ifBlank { if (free && !q.hasImage) "（见学生的第一条消息）" else "（见图片）" }}\n")
                 if (q.wrongAnswer.isNotBlank()) append("学生的错误答案：${q.wrongAnswer}\n")
-                if (q.correctAnswer.isNotBlank()) append("标准答案：${q.correctAnswer}\n")
+                if (q.correctAnswer.isNotBlank()) append(if (q.aiAnswer) "参考答案（AI 生成，未经核对，可能有错）：" else "标准答案：").append("${q.correctAnswer}\n")
                 if (q.note.isNotBlank()) append("学生笔记：${q.note}\n")
                 if (q.causeList.isNotEmpty()) append("学生自己标的错因：${q.causeList.joinToString("、")}\n")
                 if (q.knowledgeList.isNotEmpty()) append("知识点：${q.knowledgeList.joinToString("、")}\n")

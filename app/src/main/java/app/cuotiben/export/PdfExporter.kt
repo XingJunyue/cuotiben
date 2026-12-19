@@ -78,7 +78,8 @@ object PdfExporter {
             page!!.canvas.drawLine(M, y, W - M, y, line); y += 14f
             val revised = q.id in revisedIds
             page!!.canvas.drawText("No. ${q.serial}  ${q.subject}" + if (revised) "  （修订 ${Repo.day(q.updatedAt)}）" else "", M, y + 11f, headP)
-            val meta = Repo.day(q.createdAt) + if (q.knowledgeList.isNotEmpty()) " · " + q.knowledgeList.joinToString("、") else ""
+            // 笔记本 PDF（一题一页）每页带题目 id 前 8 位：编号改过也能对上
+            val meta = Repo.day(q.createdAt) + (if (q.knowledgeList.isNotEmpty()) " · " + q.knowledgeList.joinToString("、") else "") + if (onePerPage) " · id ${q.id.take(8)}" else ""
             page!!.canvas.drawText(meta, W - M - capsP.measureText(meta), y + 10f, capsP)
             y += 20f
             block(q.text, bodyP)
@@ -102,7 +103,7 @@ object PdfExporter {
                 if (onePerPage) labeled("标签", q.tagList.joinToString("、"))
                 if (q.causeList.isNotEmpty()) labeled("错因", q.causeList.joinToString("、"))
                 labeled("我的错解", q.wrongAnswer)
-                labeled("正确答案", q.correctAnswer)
+                labeled(if (q.aiAnswer) "正确答案（AI 参考答案）" else "正确答案", q.correctAnswer)
                 labeled("笔记", q.note)
             } else {
                 ensure(90f); page!!.canvas.drawText("作答区", M, y + 9f, capsP); y += 90f

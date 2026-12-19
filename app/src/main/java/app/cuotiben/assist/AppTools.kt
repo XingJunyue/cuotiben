@@ -68,8 +68,10 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
             .put("function", JSONObject().put("name", name).put("description", desc).put("parameters",
                 JSONObject().put("type", "object").put("properties", props).apply { if (required.isNotEmpty()) put("required", JSONArray(required)) }))
 
-        private val NO = p("integer", "题目编号（No. 后面的数字）；不填 = 当前对话所在的题")
-        private val NOS = arr("题目编号列表（No. 后面的数字）；不填 = 当前对话所在的题", "integer")
+        /** 0.5.3 起每科各自从 1 编号：引用题目要带科目（或用题目 id）。 */
+        private const val REF_RULE = "每科各自从 1 编号，写成「科目 No. 编号」（如「高等数学 No. 3」）或题目 id；只写数字时默认当前对话所在的科目，跨科重号会报错"
+        private val NO = p("string", "哪道题：$REF_RULE；不填 = 当前对话所在的题")
+        private val NOS = arr("哪些题：$REF_RULE；不填 = 当前对话所在的题")
         private val CAUSES = "错因只能从这些里选：" + ErrorCause.all.joinToString("、")
 
         /** 查询条件（搜索、导出、复习共用）。 */
@@ -135,16 +137,16 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
                 JSONObject().put("name", p("string", "要删的科目")).put("move_to", p("string", "题目挪到哪一科")), listOf("name")))
             // —— 导出与同步 ——
             .put(fn("export_pdf", "按条件选好题，打开导出 PDF 页（学生点「导出」选保存位置）。可以给编号列表，或用查询条件。",
-                filterProps().put("nos", arr("题目编号列表", "integer"))))
+                filterProps().put("nos", arr("哪些题（$REF_RULE）"))))
             .put(fn("send_to_notebook", "把题传到笔记本（和「问助手」里的笔记本上传是同一套）。已在笔记本里的题不重复传。",
-                JSONObject().put("nos", arr("题目编号列表；不填且不给科目 = 当前这道题", "integer")).put("subject", p("string", "传这一科所有还没进笔记本的题"))))
+                JSONObject().put("nos", arr("哪些题（$REF_RULE）；不填且不给科目 = 当前这道题")).put("subject", p("string", "传这一科所有还没进笔记本的题"))))
             .put(fn("sync_now", "立即同步到学生选的同步位置（Google Drive / 坚果云 / 百度网盘之一）。", JSONObject().put("reason", p("string", "可不填"))))
             .put(fn("restore_backup", "从 JSON 备份文件恢复（会先确认，然后让学生选文件；按修改时间合并）。", JSONObject().put("reason", p("string", "可不填"))))
             // —— 跳转 ——
             .put(fn("open_page", "打开 App 里的页面。",
                 JSONObject().put("page", en("question 一道题 / notebook 某一科的错题本 / settings 「我的」 / notebook_settings 笔记本设置 / backup 备份与恢复 / sync_settings 同步设置 / subjects 科目管理 / exams 考试 / review 复习页 / stats 统计页",
                     "question", "notebook", "settings", "notebook_settings", "backup", "sync_settings", "subjects", "exams", "review", "stats"))
-                    .put("no", p("integer", "page=question 时的题目编号；不填 = 当前这道")).put("subject", p("string", "page=notebook 时的科目名")), listOf("page")))
+                    .put("no", p("string", "page=question 时是哪道题（$REF_RULE）；不填 = 当前这道")).put("subject", p("string", "page=notebook 时的科目名")), listOf("page")))
 
         private fun ok(o: JSONObject = JSONObject()) = o.put("ok", true).toString()
         private fun err(msg: String) = JSONObject().put("ok", false).put("error", msg).toString()
@@ -170,12 +172,44 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
         fun bool(a: JSONObject, k: String): Boolean? = if (!a.has(k) || a.isNull(k)) null else when (val v = a.opt(k)) {
             is Boolean -> v; is String -> v.equals("true", true); is Number -> v.toInt() != 0; else -> null
         }
-        /** 编号：12、"12"、"No. 12" 都行。 */
+        /** 编号：12、"12"、"No. 12"、"高等数学 No. 12" 都行（取最后一个数字，科目名里可能带数字）。 */
         fun serialOf(v: Any?): Int? = when (v) {
             is Number -> v.toInt()
-            is String -> Regex("\\d+").find(v)?.value?.toIntOrNull()
+            is String -> Regex("\\d+").findAll(v).lastOrNull()?.value?.toIntOrNull()
             else -> null
         }
+
+        /** 解析结果：找到的题；或几道同号的题（没说科目、跨科重号）。 */
+        class Ref(val q: Question?, val ambiguous: List<Question> = emptyList())
+
+        /**
+         * 一个题目引用 → 题目。认：题目 id（或 id 前 8 位）、「高等数学 No. 3」「高数 3」、纯数字。
+         * 纯数字：全部科目里只有一道就是它；有几道时先取 [preferSid]（当前对话所在的科目），否则算有歧义。
+         */
+        fun resolveRef(item: Any?, all: List<Question>, subjects: List<Subject>, preferSid: String?): Ref {
+            if (item is String) {
+                val t = item.trim()
+                all.firstOrNull { it.id == t }?.let { return Ref(it) }
+                if (t.length >= 8 && Regex("[0-9a-fA-F-]+").matches(t)) all.filter { it.id.startsWith(t) }.singleOrNull()?.let { return Ref(it) }
+            }
+            val n = serialOf(item) ?: return Ref(null)
+            val cands = all.filter { it.serial == n }
+            val subjText = (item as? String)?.let { v ->
+                val m = Regex("\\d+").findAll(v).last()
+                v.substring(0, m.range.first).replace(Regex("(?i)no\\.?"), "").trim(' ', '·', '#', '＃', '第', ':', '：', '-', ',', '，', '　')
+            }.orEmpty()
+            if (subjText.isNotEmpty()) {
+                val subj = findSubject(subjects, subjText)
+                val l = if (subj != null) cands.filter { it.subjectId == subj.id || it.subject == subj.name } else cands.filter { it.subject.contains(subjText) }
+                return if (l.size == 1) Ref(l[0]) else Ref(null, l)
+            }
+            if (cands.size == 1) return Ref(cands[0])
+            preferSid?.let { sid -> cands.firstOrNull { it.subjectId == sid }?.let { return Ref(it) } }
+            return Ref(null, cands)
+        }
+
+        fun ambiguousMsg(item: Any?, l: List<Question>): String =
+            "「$item」在 ${l.joinToString("、") { it.subject }} 里都有（每科各自编号），请写成「科目 No. 编号」，如「${l[0].ref}」"
 
         /** 科目名宽松匹配：完全一致 → 忽略大小写 → 包含 → 简称（字按顺序都在，如「高数」→「高等数学」「线代」→「线性代数」）。 */
         fun findSubject(list: List<Subject>, name: String): Subject? {
@@ -209,13 +243,13 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
             }.sortedByDescending { it.createdAt }
         }
 
-        fun brief(q: Question, now: Long): JSONObject = JSONObject().put("no", q.serial).put("subject", q.subject)
+        fun brief(q: Question, now: Long): JSONObject = JSONObject().put("no", q.serial).put("subject", q.subject).put("ref", q.ref).put("id", q.id)
             .put("title", q.title.take(60)).put("knowledge", JSONArray(q.knowledgeList)).put("error_causes", JSONArray(q.causeList))
             .put("tags", JSONArray(q.tagList)).put("mastered", q.archived).put("has_image", q.hasImage)
             .put("created", day(q.createdAt)).put("next_review", if (q.archived) "已掌握" else if (q.due <= now) "现在到期" else day(q.due))
 
-        fun nosText(qs: List<Question>): String = qs.sortedBy { it.serial }.let { l ->
-            l.take(5).joinToString("、") { "No. ${it.serial}" } + if (l.size > 5) " 等 ${l.size} 道" else ""
+        fun nosText(qs: List<Question>): String = qs.sortedWith(compareBy({ it.subject }, { it.serial })).let { l ->
+            l.take(5).joinToString("、") { it.ref } + if (l.size > 5) " 等 ${l.size} 道" else ""
         }
     }
 
@@ -257,12 +291,23 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
 
     private suspend fun visible(): List<Question> = repo.questions.first()
 
-    /** 一道题：id → 编号 no → 当前这道。 */
+    /** 最近一次找题失败的原因（跨科重号时给助手一句能照着改的话）。 */
+    private var refError: String? = null
+    private fun notFound() = ToolOutcome(err(refError ?: "找不到这道题"))
+
+    /** 当前对话所在题目的科目（纯数字编号默认指它）。 */
+    private suspend fun currentSid(all: List<Question>): String? = ctx.questionId?.let { id -> all.firstOrNull { it.id == id }?.subjectId }
+
+    /** 一道题：id → 编号 no（科目 No. N / 数字）→ 当前这道。 */
     private suspend fun one(a: JSONObject): Question? {
+        refError = null
         str(a, "id")?.takeIf { it.isNotEmpty() }?.let { id -> return visible().firstOrNull { it.id == id } }
         if (a.has("no") && !a.isNull("no")) {
-            val n = serialOf(a.opt("no")) ?: return null
-            return visible().filter { it.serial == n }.maxByOrNull { it.createdAt }
+            val all = visible()
+            val item = a.opt("no")
+            val r = resolveRef(item, all, repo.subjects, currentSid(all))
+            if (r.q == null && r.ambiguous.size > 1) refError = ambiguousMsg(item, r.ambiguous)
+            return r.q
         }
         val cur = ctx.questionId ?: return null
         return visible().firstOrNull { it.id == cur }
@@ -282,10 +327,11 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
             return listOfNotNull(cur) to emptyList()
         }
         val found = LinkedHashMap<String, Question>(); val missing = mutableListOf<String>()
+        val sid = currentSid(all)
         for (item in items) {
-            val n = serialOf(item)
-            val q = n?.let { s -> all.filter { x -> x.serial == s }.maxByOrNull { x -> x.createdAt } }
-            if (q == null) missing += item.toString() else found[q.id] = q
+            val r = resolveRef(item, all, repo.subjects, sid)
+            val q = r.q
+            if (q == null) missing += (if (r.ambiguous.size > 1) ambiguousMsg(item, r.ambiguous) else item.toString()) else found[q.id] = q
         }
         return found.values.toList() to missing
     }
@@ -302,10 +348,11 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
     }
 
     private suspend fun getQuestion(a: JSONObject): ToolOutcome {
-        val q = one(a) ?: return ToolOutcome(err("找不到这道题"))
+        val q = one(a) ?: return notFound()
         val t = now()
         val logs = repo.dao.logsFor(q.id)
         val o = brief(q, t).put("text", q.text.take(1500)).put("wrong_answer", q.wrongAnswer.take(800)).put("correct_answer", q.correctAnswer.take(800))
+            .put("correct_answer_is_ai_reference", q.aiAnswer)
             .put("note", q.note.take(1500)).put("images", q.imageList.size).put("reviews", logs.size).put("lapses", q.lapses)
             .put("last_rating", logs.lastOrNull()?.let { l -> Rating.values().firstOrNull { it.g == l.rating }?.let { ratingLabel(it) } } ?: JSONObject.NULL)
         return ToolOutcome(ok(JSONObject().put("question", o)))
@@ -381,13 +428,13 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
             ctx.chatId = q.id // 对话已挪进新题，后面的回答也记在那里
             host.navigate(AgentNav.Question(q.id, chat = true))
             val undo: suspend () -> Unit = { repo.undoSaveFree(snap, q.id); host.navigate(AgentNav.FreeChat(freeId)) }
-            return ToolOutcome(ok(JSONObject().put("no", q.serial).put("subject", q.subject).put("message", "已存成错题，对话和照片一起带过去了")),
+            return ToolOutcome(ok(JSONObject().put("no", q.serial).put("subject", q.subject).put("ref", q.ref).put("id", q.id).put("message", "已存成错题，对话和照片一起带过去了")),
                 ActionLine("已存成错题 No. ${q.serial} · ${q.subject}", undo))
         }
         if (draft.text.isBlank()) return ToolOutcome(err("题目文字不能为空"))
         val q = repo.save(draft, autoClassify = draft.subject.isBlank())
         val undo: suspend () -> Unit = { repo.delete(q.id) }
-        return ToolOutcome(ok(JSONObject().put("no", q.serial).put("subject", q.subject)), ActionLine("已记成新错题 No. ${q.serial} · ${q.subject}", undo))
+        return ToolOutcome(ok(JSONObject().put("no", q.serial).put("subject", q.subject).put("ref", q.ref).put("id", q.id)), ActionLine("已记成新错题 No. ${q.serial} · ${q.subject}", undo))
     }
 
     // ——————————————— 修改 ———————————————
@@ -400,7 +447,7 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
     }
 
     private suspend fun update(a: JSONObject): ToolOutcome {
-        val q = one(a) ?: return ToolOutcome(err("找不到这道题"))
+        val q = one(a) ?: return notFound()
         val changed = mutableListOf<String>()
         var created: String? = null
         val subj = str(a, "subject")?.takeIf { it.isNotEmpty() }?.let { n -> subjectFor(n)?.also { if (it.second) created = it.first.name }?.first }
@@ -431,9 +478,11 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
         if (changed.isEmpty()) return ToolOutcome(err("没有要改的内容（或和原来一样）"))
         val old = repo.editQuestion(q.id, f) ?: return ToolOutcome(err("找不到这道题"))
         val undo: suspend () -> Unit = { repo.restoreQuestion(old) }
-        val o = JSONObject().put("no", q.serial).put("changed", JSONArray(changed))
+        // 换了科目会拿到新科目的下一个号：返回改后的编号
+        val now = repo.dao.get(q.id) ?: q
+        val o = JSONObject().put("no", now.serial).put("subject", now.subject).put("ref", now.ref).put("changed", JSONArray(changed))
         created?.let { o.put("new_subject", it) }
-        return ToolOutcome(ok(o), ActionLine("已修改 No. ${q.serial}：${changed.joinToString("、")}", undo))
+        return ToolOutcome(ok(o), ActionLine("已修改 ${q.ref}：${changed.joinToString("、")}" + if (now.subjectId != q.subjectId) "（现为 ${now.ref}）" else "", undo))
     }
 
     private suspend fun gateBulk(qs: List<Question>, what: String): Boolean =
@@ -479,7 +528,7 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
     private suspend fun deleteQuestions(a: JSONObject): ToolOutcome {
         val (qs, missing) = many(a)
         if (qs.isEmpty()) return ToolOutcome(err("找不到这些题"))
-        val detail = qs.sortedBy { it.serial }.take(6).joinToString("\n") { "No. ${it.serial} · ${it.subject} · ${it.title.take(24)}" } + if (qs.size > 6) "\n…共 ${qs.size} 道" else ""
+        val detail = qs.sortedWith(compareBy({ it.subject }, { it.serial })).take(6).joinToString("\n") { "${it.ref} · ${it.title.take(24)}" } + if (qs.size > 6) "\n…共 ${qs.size} 道" else ""
         if (!host.confirm("删除 ${qs.size} 道错题？", detail + "\n删除后 2 分钟内可以撤销。", "删除")) return ToolOutcome(cancelled())
         val undos = qs.map { repo.deleteWithUndo(it.id, DELETE_UNDO_MS) }
         val undo: suspend () -> Unit = { undos.forEach { it() } }
@@ -512,19 +561,19 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
     }
 
     private suspend fun startQuiz(a: JSONObject): ToolOutcome {
-        val q = one(a) ?: return ToolOutcome(err("找不到这道题"))
-        return ToolOutcome(ok(JSONObject().put("question", brief(q, now()).put("text", q.text.take(1500)).put("correct_answer", q.correctAnswer.take(600)).put("note", q.note.take(800)))
-            .put("next", "出一道考查同一方法、情境不同的新题给学生（不要给答案），等他作答后判断对错、讲评，再调用 record_review 给 No. ${q.serial} 记录熟练度。")))
+        val q = one(a) ?: return notFound()
+        return ToolOutcome(ok(JSONObject().put("question", brief(q, now()).put("text", q.text.take(1500)).put("correct_answer", q.correctAnswer.take(600)).put("correct_answer_is_ai_reference", q.aiAnswer).put("note", q.note.take(800)))
+            .put("next", "出一道考查同一方法、情境不同的新题给学生（不要给答案），等他作答后判断对错、讲评，再调用 record_review 给 ${q.ref} 记录熟练度。")))
     }
 
     private suspend fun recordReview(a: JSONObject): ToolOutcome {
-        val q = one(a) ?: return ToolOutcome(err("找不到这道题"))
+        val q = one(a) ?: return notFound()
         val r = ratingOf(str(a, "rating").orEmpty()) ?: return ToolOutcome(err("rating 只能是 again / hard / good / easy"))
         val undo = repo.reviewWithUndo(q.id, r) ?: return ToolOutcome(err("找不到这道题"))
         val after = repo.dao.get(q.id)
         val next = after?.let { if (it.archived) "已自动归档" else "下次 ${day(it.due)}" } ?: ""
-        return ToolOutcome(ok(JSONObject().put("no", q.serial).put("rating", ratingLabel(r)).put("next", next)),
-            ActionLine("已记录复习：No. ${q.serial} ${ratingLabel(r)} · $next", undo))
+        return ToolOutcome(ok(JSONObject().put("no", q.serial).put("subject", q.subject).put("ref", q.ref).put("rating", ratingLabel(r)).put("next", next)),
+            ActionLine("已记录复习：${q.ref} ${ratingLabel(r)} · $next", undo))
     }
 
     // ——————————————— 考试 ———————————————
@@ -669,8 +718,8 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
         val page = str(a, "page").orEmpty()
         val (nav, label) = when (page) {
             "question" -> {
-                val q = one(a) ?: return ToolOutcome(err("找不到这道题"))
-                AgentNav.Question(q.id) to "No. ${q.serial}"
+                val q = one(a) ?: return notFound()
+                AgentNav.Question(q.id) to q.ref
             }
             "notebook" -> {
                 val n = str(a, "subject").orEmpty()
