@@ -57,7 +57,7 @@ data class Question(
         else if (hasImage) listOf(QImage(id, QImage.Q, imageDriveId, imageUploaded)) else emptyList()
     /** 封面图：优先题干图。 */
     val coverImage: QImage? get() = imageList.let { l -> l.firstOrNull { it.group == QImage.Q } ?: l.firstOrNull() }
-    val title: String get() = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: if (hasImage) "拍照题 No. $serial" else "No. $serial"
+    val title: String get() = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.let { LatexPlain.toPlain(it) } ?: if (hasImage) "拍照题 No. $serial" else "No. $serial"
     fun withCard(c: Card) = copy(state = c.state, stability = c.stability, difficulty = c.difficulty, due = c.due, lastReview = c.lastReview, reps = c.reps, lapses = c.lapses)
 }
 

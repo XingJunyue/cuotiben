@@ -53,9 +53,9 @@ data class Pic(val first: QImage, val second: ImageBitmap?, val loaded: Boolean)
 
 /** 题目的所有图片缩略图（按分组顺序）。 */
 @Composable
-fun rememberImages(q: Question): List<Pic> {
+fun rememberImages(q: Question, retry: Int = 0): List<Pic> {
     val repo = LocalRepo.current
-    val v by produceState(q.imageList.sortedBy { QImage.groups.indexOf(it.group) }.map { Pic(it, null, false) }, q.id, q.images, q.imageDriveId) {
+    val v by produceState(q.imageList.sortedBy { QImage.groups.indexOf(it.group) }.map { Pic(it, null, false) }, q.id, q.images, q.imageDriveId, retry) {
         val l = q.imageList.sortedBy { QImage.groups.indexOf(it.group) }
         value = l.map { Pic(it, repo.loadThumb(q, it), true) }
     }
@@ -67,7 +67,9 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
     val scope = rememberCoroutineScope()
     val thumb = rememberThumb(q)
-    val pics = rememberImages(q)
+    var picRetry by remember { mutableStateOf(0) }
+    val pics = rememberImages(q, picRetry)
+    val retryPics: () -> Unit = { picRetry++ }
     var menu by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<Int?>(null) }
     var chat by remember { mutableStateOf(openChat) }
@@ -196,9 +198,9 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
                     SectionHead(QImage.label(g) + "图", if (group.size > 1) "${group.size} 张" else null)
                     if (group.size == 1) {
                         val (idx, p) = group[0]
-                        PhotoTile(p, Modifier.fillMaxWidth().heightIn(max = Size.photoMax), ContentScale.FillWidth) { viewer = idx }
+                        PhotoTile(p, Modifier.fillMaxWidth().heightIn(max = Size.photoMax), ContentScale.FillWidth, onRetry = retryPics) { viewer = idx }
                     } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s10)) {
-                        group.forEach { (idx, p) -> PhotoTile(p, Modifier.size(Size.detailPlateW, Size.detailPlateH)) { viewer = idx } }
+                        group.forEach { (idx, p) -> PhotoTile(p, Modifier.size(Size.detailPlateW, Size.detailPlateH), onRetry = retryPics) { viewer = idx } }
                     }
                 }
             }
@@ -257,16 +259,30 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
 
 /** 一张照片：没加载到时显示状态文字。 */
 @Composable
-fun PhotoTile(p: Pic, modifier: Modifier, scale: ContentScale = ContentScale.Crop, onClick: () -> Unit) {
-    val c = LocalHatch.current
+fun PhotoTile(p: Pic, modifier: Modifier, scale: ContentScale = ContentScale.Crop, onRetry: (() -> Unit)? = null, onClick: () -> Unit) {
+    val c = LocalHatch.current; val repo = LocalRepo.current; val nav = LocalNav.current
     val bmp = p.second; val img = p.first
     if (bmp != null) {
         Image(bmp, QImage.label(img.group), contentScale = scale,
             modifier = modifier.clip(Radius.plate).border(Size.hairline, c.hairline, Radius.plate).press(onClick = onClick))
     } else {
-        Box(modifier.clip(Radius.plate).border(Size.hairline, c.hairline, Radius.plate).padding(Space.s12), contentAlignment = Alignment.Center) {
+        // 本机没有这张图：说清楚为什么取不到，并能点一下处理（同步没连上 → 去同步设置；否则重试）
+        val p0 = repo.prefs
+        val notConnected = img.driveId != null && (!p0.syncReady || p0.syncError.isNotEmpty())
+        val msg = when {
+            img.driveId == null -> "照片还在等待上传"
+            !p0.syncReady -> "照片在云端，同步还没连上，点一下去设置"
+            p0.syncError.isNotEmpty() -> "取不到照片：${p0.syncError}，点一下处理"
+            else -> "照片没取回来，点一下重试"
+        }
+        val tap: (() -> Unit)? = when {
+            !p.loaded || img.driveId == null -> null
+            notConnected -> ({ nav.push(Route.Settings("sync")) })
+            else -> onRetry
+        }
+        Box(modifier.clip(Radius.plate).border(Size.hairline, c.hairline, Radius.plate).let { if (tap != null) it.press(onClick = tap) else it }.padding(Space.s12), contentAlignment = Alignment.Center) {
             if (!p.loaded) LoadingDots()
-            else HText(if (img.driveId == null) "照片还在等待上传" else "照片在云端，联网后显示", Type.aside, color = c.secondary)
+            else HText(msg, Type.aside, color = c.secondary)
         }
     }
 }
