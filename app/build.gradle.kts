@@ -20,6 +20,12 @@ android {
         if (preview) applicationIdSuffix = ".preview"
         manifestPlaceholders["appLabel"] = if (preview) "错题本 预览" else "@string/app_name"
         buildConfigField("boolean", "PREVIEW", preview.toString())
+        // 0.5.0 百度网盘（开放平台 xpan）：AppKey 用 -PbaiduAppKey=… 或环境变量 BAIDU_APP_KEY 传入；空 = 界面显示「即将支持」。
+        // 授权用简化模式（官方给无服务端移动应用的方式），不需要 SecretKey：SecretKey 故意不编进 APK（会被人从安装包里拆出来），
+        // 以后要换授权码模式时放到服务端。应用目录名（/apps/{名}）用 -PbaiduAppDir，默认「错题本」。
+        fun prop(k: String, env: String) = (providers.gradleProperty(k).orNull ?: System.getenv(env) ?: "").replace("\"", "")
+        buildConfigField("String", "BAIDU_APP_KEY", "\"" + prop("baiduAppKey", "BAIDU_APP_KEY") + "\"")
+        buildConfigField("String", "BAIDU_APP_DIR", "\"" + prop("baiduAppDir", "BAIDU_APP_DIR").ifBlank { "错题本" } + "\"")
     }
     // v1：固定的调试签名（仓库内 signing/debug.keystore，非机密），保证每次 CI 包签名一致、
     // 可覆盖安装，并且 Google OAuth 客户端的 SHA-1 不会变。

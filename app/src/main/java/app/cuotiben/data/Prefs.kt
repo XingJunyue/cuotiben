@@ -106,22 +106,142 @@ class Prefs(ctx: Context) {
     /** 不支持工具调用（function calling）的「接口地址|模型」：助手对它们只聊天，不操作 App。 */
     private val _aiNoTools = S("aiNoTools", "[]")
     var aiNoToolsJson: String get() = _aiNoTools.v; set(x) = _aiNoTools.set(x)
-    private val _aiBase = S("aiBase", "")
-    var aiBaseUrl: String get() = _aiBase.v; set(x) = _aiBase.set(x.trim().trimEnd('/'))
+    // —— 0.5.0：讲题助手改成「渠道」列表（见 [AiChannel]）；下面的 aiBaseUrl / aiModel / aiKey 都指向当前选中的模型 ——
+    private val _aiBase = S("aiBase", "") // 0.4.0 及以前的单一配置，只用来迁移
     private val _aiModel = S("aiModel", "")
-    var aiModel: String get() = _aiModel.v; set(x) = _aiModel.set(x.trim())
     private val _aiVision = B("aiVision", true)
-    var aiVision: Boolean get() = _aiVision.v; set(x) = _aiVision.set(x)
     private val _aiAutoSubject = B("aiAutoSubject", true)
     var aiAutoSubject: Boolean get() = _aiAutoSubject.v; set(x) = _aiAutoSubject.set(x)
     private val _aiAutoTag = B("aiAutoTag", true)
     var aiAutoTag: Boolean get() = _aiAutoTag.v; set(x) = _aiAutoTag.set(x)
-    private var _aiKeySet by mutableStateOf(runCatching { secure.getString("aiKey", null) }.getOrNull()?.isNotEmpty() == true)
-    val aiKeySet: Boolean get() = _aiKeySet
-    fun aiKey(): String = runCatching { secure.getString("aiKey", "") }.getOrNull() ?: ""
-    fun setAiKey(k: String) { runCatching { secure.edit().putString("aiKey", k.trim()).apply() }; _aiKeySet = k.isNotBlank() }
+
+    private val _aiChannels = S("aiChannels", "")
+    val aiChannels: List<AiChannel> get() = AiChannels.decode(_aiChannels.v)
+    private fun saveChannels(l: List<AiChannel>) = _aiChannels.set(AiChannels.encode(l))
+    /** 新对话默认：last = 沿用上次选的模型；fixed = 固定用一个默认模型。 */
+    private val _aiMode = S("aiDefaultMode", "last")
+    var aiDefaultMode: String get() = _aiMode.v; set(x) = _aiMode.set(x)
+    private val _aiLast = S("aiLastModel", "")
+    private val _aiFixed = S("aiFixedModel", "")
+    /** 当前用的「渠道 id|模型」（按新对话默认的方式取）。 */
+    val aiSelectedRef: String get() = if (aiDefaultMode == "fixed") _aiFixed.v.ifEmpty { _aiLast.v } else _aiLast.v
+
+    fun channel(id: String): AiChannel? = aiChannels.firstOrNull { it.id == id }
+    fun upsertChannel(c: AiChannel) {
+        val l = aiChannels
+        saveChannels(if (l.any { it.id == c.id }) l.map { if (it.id == c.id) c else it } else l + c)
+        if (AiChannels.parseRef(aiSelectedRef)?.let { (id, m) -> channel(id)?.usableModels?.contains(m) } != true) fixSelection()
+    }
+    fun deleteChannel(id: String) {
+        saveChannels(aiChannels.filter { it.id != id })
+        runCatching { secure.edit().remove("aiKey:$id").apply() }
+        _aiKeyVersion++
+        fixSelection()
+    }
+    /** 选中的模型没了（渠道删了 / 模型取消勾选）：换成第一个能用的。 */
+    private fun fixSelection() {
+        val first = aiChannels.firstOrNull { it.usableModels.isNotEmpty() && channelKey(it.id).isNotEmpty() } ?: aiChannels.firstOrNull { it.usableModels.isNotEmpty() }
+        val ref = first?.let { AiChannels.ref(it.id, it.usableModels.first()) } ?: ""
+        for (f in listOf(_aiLast, _aiFixed)) {
+            val ok = AiChannels.parseRef(f.v)?.let { (id, m) -> channel(id)?.usableModels?.contains(m) } == true
+            if (!ok) f.set(ref)
+        }
+    }
+    /** 选一个模型：沿用上次时记成「上次」，固定默认时记成默认。 */
+    fun selectModel(channelId: String, model: String) {
+        val r = AiChannels.ref(channelId, model)
+        if (aiDefaultMode == "fixed") _aiFixed.set(r) else _aiLast.set(r)
+    }
+    val currentChannel: AiChannel? get() = AiChannels.parseRef(aiSelectedRef)?.let { channel(it.first) }
+
+    private var _aiKeyVersion by mutableStateOf(0)
+    fun channelKey(id: String): String { _aiKeyVersion; return runCatching { secure.getString("aiKey:$id", "") }.getOrNull() ?: "" }
+    fun setChannelKey(id: String, k: String) { runCatching { secure.edit().putString("aiKey:$id", k.trim()).apply() }; _aiKeyVersion++ }
+
+    /** 渠道数 / 可用模型数（设置页顶上那行）。 */
+    val aiUsableCount: Int get() = aiChannels.filter { channelKey(it.id).isNotEmpty() && it.baseUrl.startsWith("http") }.sumOf { it.usableModels.size }
+
+    var aiBaseUrl: String
+        get() = currentChannel?.baseUrl ?: ""
+        set(x) { val c = ensureCurrent(); upsertChannel(c.copy(baseUrl = x.trim().trimEnd('/'), name = c.name.ifBlank { AiChannels.guessName(x) })) }
+    var aiModel: String
+        get() = AiChannels.parseRef(aiSelectedRef)?.second ?: ""
+        set(x) {
+            val m = x.trim(); val c = ensureCurrent()
+            upsertChannel(c.copy(models = (c.models + m).distinct(), enabled = (c.enabled + m).distinct()))
+            selectModel(c.id, m)
+        }
+    /** 识图：当前渠道测出来 / 手动设的；没测过按「能」。 */
+    var aiVision: Boolean
+        get() = currentChannel?.vision ?: _aiVision.v
+        set(x) { currentChannel?.let { upsertChannel(it.copy(vision = x)) } ?: _aiVision.set(x) }
+    val aiKeySet: Boolean get() = aiKey().isNotEmpty()
+    fun aiKey(): String = currentChannel?.let { channelKey(it.id) } ?: ""
+    fun setAiKey(k: String) { setChannelKey(ensureCurrent().id, k) }
     val secureAvailable get() = true
     val aiConfigured: Boolean get() = aiBaseUrl.startsWith("http") && aiModel.isNotEmpty() && aiKeySet
+
+    /** 旧代码 / 测试按单一配置写：没有当前渠道就建一个。 */
+    private fun ensureCurrent(): AiChannel {
+        currentChannel?.let { return it }
+        val c = aiChannels.firstOrNull() ?: AiChannel(id = "ch-" + java.util.UUID.randomUUID().toString().take(8), name = "", baseUrl = "").also { saveChannels(aiChannels + it) }
+        if (_aiLast.v.isEmpty()) _aiLast.set(AiChannels.ref(c.id, c.usableModels.firstOrNull() ?: ""))
+        return c
+    }
+
+    /** 0.4.0 的单一配置（地址 + 密钥 + 模型）迁成一个渠道，只做一次。 */
+    private fun migrateAi() {
+        if (_aiChannels.v.isNotEmpty()) return
+        val base = _aiBase.v; val model = _aiModel.v
+        val key = runCatching { secure.getString("aiKey", null) }.getOrNull().orEmpty()
+        if (base.isBlank() && model.isBlank() && key.isBlank()) { _aiChannels.set("[]"); return }
+        val id = "ch-legacy"
+        val c = AiChannel(id, AiChannels.guessName(base), base, listOfNotNull(model.takeIf { it.isNotBlank() }), listOfNotNull(model.takeIf { it.isNotBlank() }), vision = if (_aiVision.v) null else false)
+        saveChannels(listOf(c))
+        if (key.isNotBlank()) setChannelKey(id, key)
+        if (model.isNotBlank()) _aiLast.set(AiChannels.ref(id, model))
+    }
+
+    // —— 0.5.0：同步后端（见 [Backends]）——
+    private val _backend = S("syncBackend", "")
+    /** 当前同步后端；0.4.0 及以前没有这一项 = Google Drive。 */
+    var syncBackend: String get() = _backend.v.ifEmpty { Backends.GDRIVE }; set(x) = _backend.set(x)
+    private val _migrateFrom = S("migrateFrom", "")
+    /** 换后端后等着搬数据的旧后端（空 = 不用搬）。 */
+    var migrateFrom: String get() = _migrateFrom.v; set(x) = _migrateFrom.set(x)
+    private val _relink = B("relinkPending", false)
+    /** 换了后端、本机记的云端文件 id 还没对上新后端。 */
+    var relinkPending: Boolean get() = _relink.v; set(x) = _relink.set(x)
+    private val _davUrl = S("davUrl", app.cuotiben.sync.WebDavFolder.JIANGUOYUN)
+    var davUrl: String get() = _davUrl.v; set(x) = _davUrl.set(x.trim())
+    private val _davUser = S("davUser", "")
+    var davUser: String get() = _davUser.v; set(x) = _davUser.set(x.trim())
+    private val _davFolder = S("davFolder", app.cuotiben.sync.WebDavFolder.DEFAULT_FOLDER)
+    var davFolder: String get() = _davFolder.v; set(x) = _davFolder.set(x.trim().trim('/'))
+    private val _davOk = B("davOk", false)
+    /** 测试连接通过过（改了地址 / 账号 / 密码就要重新测）。 */
+    var davOk: Boolean get() = _davOk.v; set(x) = _davOk.set(x)
+    fun davPass(): String { _aiKeyVersion; return runCatching { secure.getString("davPass", "") }.getOrNull() ?: "" }
+    fun setDavPass(p: String) { runCatching { secure.edit().putString("davPass", p).apply() }; _aiKeyVersion++ }
+    private val _baiduExp = L("baiduExpires", 0L)
+    var baiduExpires: Long get() = _baiduExp.v; set(x) = _baiduExp.set(x)
+    fun baiduToken(): String { _aiKeyVersion; return runCatching { secure.getString("baiduToken", "") }.getOrNull() ?: "" }
+    fun setBaiduToken(t: String) { runCatching { secure.edit().putString("baiduToken", t).apply() }; _aiKeyVersion++ }
+
+    fun backendReady(id: String): Boolean = when (id) {
+        Backends.GDRIVE -> signedIn
+        Backends.WEBDAV -> davOk && davUser.isNotBlank() && davPass().isNotEmpty() && davUrl.startsWith("http")
+        Backends.BAIDU -> Backends.baiduAvailable && baiduToken().isNotEmpty() && baiduExpires > System.currentTimeMillis()
+        else -> false
+    }
+    /** 当前后端配好了，可以同步。 */
+    val syncReady: Boolean get() = backendReady(syncBackend)
+    /** 当前后端给用户看的账号（没有就空）。 */
+    val syncAccount: String get() = when (syncBackend) {
+        Backends.GDRIVE -> account
+        Backends.WEBDAV -> davUser
+        else -> ""
+    }
 
     // —— 考前模式 ——
     private val _examOn = B("examOn", false)
@@ -157,5 +277,6 @@ class Prefs(ctx: Context) {
         if (account == OLD_DEFAULT_ACCOUNT && !signedIn) account = DEFAULT_ACCOUNT
         // notebooklm.google.com 已 301 到 notebook.google.com
         if (notebookUrlTemplate == OLD_NB_URL) notebookUrlTemplate = DEFAULT_NB_URL
+        runCatching { migrateAi() }
     }
 }

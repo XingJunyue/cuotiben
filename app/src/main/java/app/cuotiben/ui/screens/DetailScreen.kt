@@ -104,8 +104,7 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
             Box {
                 RoundKey(Glyph.More, "更多") { menu = true }
                 DropdownMenu(menu, { menu = false }, Modifier.background(c.sticker)) {
-                    DropdownMenuItem({ HText("编辑", Type.rowTitle) }, { menu = false; nav.push(Route.Edit(q.id)) })
-                    DropdownMenuItem({ HText("现在复习这道", Type.rowTitle) }, { menu = false; nav.push(Route.Review(ReviewMode.Single(q.id))) })
+                    // 0.5.0：「编辑」「现在复习」已在主按钮下面，菜单里不再重复
                     DropdownMenuItem({ HText(if (q.archived) "放回复习" else "已经掌握了", Type.rowTitle) }, {
                         menu = false
                         val was = q.archived
@@ -229,7 +228,8 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
             if (q.assistant.isNotBlank()) { SectionHead("助手回答"); RichText(q.assistant) }
             Spacer(Modifier.height(Space.s26))
             HText(
-                "下次复习：" + (if (q.archived) "已掌握" else relDue(q.due)) + (if (q.notebookPending) " · 笔记本待上传" else if (q.notebookSource != null) " · 已在笔记本" else "") + if (q.dirty) " · 待同步" else " · 已同步",
+                // 下次复习已在上面的数字条里，这里只写同步状态
+                (if (q.dirty) "待同步" else "已同步") + (if (q.notebookPending) " · 笔记本待上传" else if (q.notebookSource != null) " · 已在笔记本" else ""),
                 Type.caps, color = c.secondary,
             )
             Spacer(Modifier.height(Space.s26))

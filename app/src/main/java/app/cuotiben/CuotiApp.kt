@@ -49,8 +49,8 @@ class CuotiApp : Application(), Configuration.Provider {
         }
         step("每日提醒") { if (_repo != null) Reminder.scheduleOrThrow(this) }
         step("笔记本每日上传") { Repo.scheduleNotebook(this) }
-        // 每小时自动同步只在登录后排（没登录排了也只是空跑）
-        step("每小时自动同步") { if (_repo?.prefs?.signedIn == true) Repo.scheduleHourlySync(this) }
+        // 每小时自动同步只在当前同步位置配好后排（对当前后端生效）
+        step("每小时自动同步") { if (_repo?.prefs?.syncReady == true) Repo.scheduleHourlySync(this) }
     }
 }
 

@@ -32,41 +32,27 @@ fun MeScreen() {
     val dirty by repo.dirtyCount.collectAsState(initial = 0)
     val nbPending by repo.notebookPendingCount.collectAsState(initial = 0)
     var showLicense by remember { mutableStateOf(false) }
-    var otherAccount by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(todayCaps(), "我的")
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.margin).imePadding()) {
-            // —— 账号与云端备份：最重要的状态放最上面 ——
-            SectionHead("云端备份", if (p.signedIn) "已开启" else "没开启")
-            if (p.signedIn) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            // —— 同步：最重要的状态放最上面（选后端、登录等都在「同步」页里）——
+            SectionHead("同步", if (p.syncReady) app.cuotiben.data.Backends.label(p.syncBackend) else "没开启")
+            if (p.syncReady) {
+                Row(Modifier.fillMaxWidth().press { nav.push(Route.Settings("sync")) }, verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        HText(p.account, Type.rowTitle, maxLines = 1)
-                        HText(
-                            when {
-                                p.syncing -> "正在同步…"
-                                p.lastSync == 0L -> "还没同步过"
-                                dirty > 0 -> "$dirty 道题等着上传 · 有网会自动传"
-                                else -> "都已备份 · " + SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(Date(p.lastSync))
-                            },
-                            Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary,
-                        )
+                        HText(p.syncAccount.ifEmpty { app.cuotiben.data.Backends.label(p.syncBackend) }, Type.rowTitle, maxLines = 1)
+                        HText(syncStatusText(p, dirty), Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
                     }
                     if (p.syncing) LoadingDots() else RoundKey(Glyph.Sync, "立即同步", label = "立即同步") { repo.requestSync(); nav.say("开始同步") }
                 }
-                if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); ErrorLine(p.syncError) { repo.requestSync() } }
-                TextLink("退出登录", Modifier.align(Alignment.Start)) { nav.signOut() }
+                if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); ErrorLine(p.syncError) { nav.push(Route.Settings("sync")) } }
+                TextLink("同步设置", Modifier.align(Alignment.Start)) { nav.push(Route.Settings("sync")) }
             } else {
-                HText("登录 Google 账号后，错题自动备份到云端，换手机也不会丢（存在应用专属空间，网盘里看不到）。", Type.aside, color = c.secondary)
+                HText("开了同步，换手机、重装都不丢题。可以用 Google Drive、坚果云等。", Type.aside, color = c.secondary)
+                if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); ErrorLine(p.syncError) }
                 Spacer(Modifier.height(Space.s14))
-                if (p.syncError.isNotEmpty()) { ErrorLine(p.syncError); Spacer(Modifier.height(Space.s10)) }
-                PrimaryButton("登录 Google 账号") { nav.signIn() }
-                if (!otherAccount) TextLink(if (p.account.isBlank()) "指定要用的账号" else "用的是 ${p.account}，换一个", Modifier.align(Alignment.CenterHorizontally)) { otherAccount = true }
-                else {
-                    LineField("Google 账号", p.account, { p.account = it.trim() }, singleLine = true, keyboard = KeyboardType.Email)
-                    HText("留空的话，登录时在手机上的账号里选。", Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
-                }
+                PrimaryButton("开启同步") { nav.push(Route.Settings("sync")) }
             }
 
             // —— 学习 ——
@@ -105,7 +91,7 @@ fun MeScreen() {
             SectionHead("数据")
             SettingRow("导出 PDF", "按学科挑题，可附答案，方便打印") { nav.push(Route.Export(null)) }
             Hairline()
-            SettingRow("备份、恢复与缓存", "导出 / 导入 JSON 备份，清理图片缓存") { nav.push(Route.Settings("data")) }
+            SettingRow("缓存与 JSON 备份", "导出 / 导入 JSON，清理图片缓存") { nav.push(Route.Settings("data")) }
 
             // —— 外观与关于 ——
             SectionHead("其他")
@@ -131,44 +117,36 @@ fun MeScreen() {
     )
 }
 
-/** 「我的」二级页：讲题助手 / 笔记本 / 备份恢复与缓存。原来都堆在「我的」一页里。 */
+/** 「我的」二级页：讲题助手 / 笔记本 / 同步 / 缓存与 JSON 备份。 */
 @Composable
 fun SettingsScreen(section: String) {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
     val p = repo.prefs
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val title = when (section) { "ai" -> "讲题助手"; "notebook" -> "笔记本"; else -> "备份、恢复与缓存" }
-    Column(Modifier.fillMaxSize()) {
-        DetailHeader(title, { nav.pop() })
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.margin).imePadding()) {
-            when (section) {
-                "ai" -> AiSettings()
-                "notebook" -> NotebookSettings()
-                else -> DataSettings()
-            }
-            Spacer(Modifier.height(Space.s26))
-        }
+    val title = when {
+        section == "ai" -> "讲题助手"
+        section == "notebook" -> "笔记本"
+        section == "sync" -> "同步"
+        section.startsWith("sync-") -> "同步位置"
+        else -> "缓存与 JSON 备份"
     }
-}
-
-@Composable
-private fun ColumnScope.AiSettings() {
-    val repo = LocalRepo.current; val c = LocalHatch.current
-    val p = repo.prefs
-    var keyDraft by remember { mutableStateOf("") }
-    HText(if (p.aiConfigured) "已接好" else "接一个 AI，就能讲题", Type.detailTitle, maxLines = 2)
-    HText("填任意 OpenAI 兼容接口。接好后：题目里点「讲讲这道题」会先给思路、再一步步讲、关键处停下来问你；还能自动归类科目、识别知识点。", Type.aside, color = c.secondary)
-    SectionHead("接口")
-    LineField("接口地址", p.aiBaseUrl, { p.aiBaseUrl = it }, placeholder = "https://api.example.com/v1", singleLine = true, keyboard = KeyboardType.Uri, style = Type.rowTitle)
-    LineField("密钥（API Key）", keyDraft, { keyDraft = it; p.setAiKey(it) }, placeholder = if (p.aiKeySet) "已加密保存（输入可替换）" else "sk-…", singleLine = true, password = true, style = Type.rowTitle)
-    LineField("模型", p.aiModel, { p.aiModel = it }, placeholder = "例如 gpt-4o-mini", singleLine = true, style = Type.rowTitle)
-    if (p.aiConfigured) {
-        SectionHead("自动帮我做")
-        Toggle("讲题时附上题目照片", "模型要能看图；看不了会自动只发文字", p.aiVision) { p.aiVision = it }
-        Toggle("新题自动归到合适的科目", "没手动选科目时才会改（最多等 8 秒，不影响保存）", p.aiAutoSubject) { p.aiAutoSubject = it }
-        Toggle("自动识别知识点", "知识点没填时才识别", p.aiAutoTag) { p.aiAutoTag = it }
-        if (p.aiKeySet) TextLink("清除密钥", Modifier.align(Alignment.Start), color = c.error) { p.setAiKey(""); keyDraft = "" }
+    var picker by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            DetailHeader(title, { nav.pop() })
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Space.margin).imePadding()) {
+                when {
+                    section == "ai" -> AiSettings(onPickModel = { picker = true })
+                    section == "notebook" -> NotebookSettings()
+                    section == "sync" -> SyncSettings()
+                    section.startsWith("sync-") -> BackendSettings(section.removePrefix("sync-"))
+                    else -> DataSettings()
+                }
+                Spacer(Modifier.height(Space.s26))
+            }
+        }
+        if (section == "ai") ModelPickerSheet(picker, { picker = false })
     }
 }
 

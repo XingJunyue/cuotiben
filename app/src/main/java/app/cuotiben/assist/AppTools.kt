@@ -138,12 +138,12 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
                 filterProps().put("nos", arr("题目编号列表", "integer"))))
             .put(fn("send_to_notebook", "把题传到笔记本（和「问助手」里的笔记本上传是同一套）。已在笔记本里的题不重复传。",
                 JSONObject().put("nos", arr("题目编号列表；不填且不给科目 = 当前这道题", "integer")).put("subject", p("string", "传这一科所有还没进笔记本的题"))))
-            .put(fn("sync_now", "立即和 Google Drive 同步（备份到云端）。", JSONObject().put("reason", p("string", "可不填"))))
+            .put(fn("sync_now", "立即同步到学生选的同步位置（Google Drive / 坚果云 / 百度网盘之一）。", JSONObject().put("reason", p("string", "可不填"))))
             .put(fn("restore_backup", "从 JSON 备份文件恢复（会先确认，然后让学生选文件；按修改时间合并）。", JSONObject().put("reason", p("string", "可不填"))))
             // —— 跳转 ——
             .put(fn("open_page", "打开 App 里的页面。",
-                JSONObject().put("page", en("question 一道题 / notebook 某一科的错题本 / settings 「我的」 / notebook_settings 笔记本设置 / backup 备份与恢复 / subjects 科目管理 / exams 考试 / review 复习页 / stats 统计页",
-                    "question", "notebook", "settings", "notebook_settings", "backup", "subjects", "exams", "review", "stats"))
+                JSONObject().put("page", en("question 一道题 / notebook 某一科的错题本 / settings 「我的」 / notebook_settings 笔记本设置 / backup 备份与恢复 / sync_settings 同步设置 / subjects 科目管理 / exams 考试 / review 复习页 / stats 统计页",
+                    "question", "notebook", "settings", "notebook_settings", "backup", "sync_settings", "subjects", "exams", "review", "stats"))
                     .put("no", p("integer", "page=question 时的题目编号；不填 = 当前这道")).put("subject", p("string", "page=notebook 时的科目名")), listOf("page")))
 
         private fun ok(o: JSONObject = JSONObject()) = o.put("ok", true).toString()
@@ -644,7 +644,7 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
     }
 
     private fun syncNow(): ToolOutcome {
-        if (!repo.prefs.signedIn) return ToolOutcome(err("还没登录 Google，不能同步（登录需要学生自己在「我的」里操作）；也可以打开「备份与恢复」导出 JSON 备份"))
+        if (!repo.prefs.syncReady) return ToolOutcome(err("还没设置同步（要学生自己在「我的 › 同步」里选同步位置、登录）；也可以打开「备份与恢复」导出 JSON 备份"))
         repo.requestSync()
         return ToolOutcome(ok(JSONObject().put("message", "已开始同步，后台进行")), ActionLine("已开始同步"))
     }
@@ -681,6 +681,7 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
             "settings" -> AgentNav.Page("me") to "「我的」"
             "notebook_settings" -> AgentNav.Page("notebook") to "笔记本设置"
             "backup" -> AgentNav.Page("backup") to "备份与恢复"
+            "sync_settings" -> AgentNav.Page("sync") to "同步设置"
             "subjects" -> AgentNav.Page("subjects") to "科目管理"
             "exams" -> AgentNav.Page("exams") to "考前冲刺"
             "review" -> AgentNav.Page("review") to "复习页"

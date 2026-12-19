@@ -69,6 +69,7 @@ fun AssistantScreen() {
 
     val thread = nav.thread
     val draft = nav.assistDraft
+    var modelPicker by remember { mutableStateOf(false) }
     BackHandler(enabled = nav.stack.isEmpty() && cropQueue.isEmpty() && (thread != null || draft != null)) {
         if (draft != null) nav.assistDraft = null else nav.thread = null
     }
@@ -76,8 +77,9 @@ fun AssistantScreen() {
         when {
             draft != null -> DraftView(draft, onRetake = { takePhoto() })
             thread != null -> FreeThread(thread)
-            else -> AssistHome(onCamera = { takePhoto() }, onGallery = { pick() })
+            else -> AssistHome(onCamera = { takePhoto() }, onGallery = { pick() }, onModel = { modelPicker = true })
         }
+        ModelPickerSheet(modelPicker, { modelPicker = false })
         val next = cropQueue.firstOrNull()
         if (next != null) CropOverlay(next, "题目", 1,
             onDone = { u, bmp ->
@@ -96,7 +98,7 @@ fun AssistantScreen() {
 
 /** 助手首页：问一道题（拍 / 相册 / 打字）+ 最近的对话。 */
 @Composable
-private fun AssistHome(onCamera: () -> Unit, onGallery: () -> Unit) {
+private fun AssistHome(onCamera: () -> Unit, onGallery: () -> Unit, onModel: () -> Unit) {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
     val scope = rememberCoroutineScope()
     val threadsFlow = remember { repo.threads() }
@@ -117,9 +119,9 @@ private fun AssistHome(onCamera: () -> Unit, onGallery: () -> Unit) {
             item(key = "ask") {
                 Spacer(Modifier.height(Space.s10))
                 if (!configured) {
-                    NoteCard("还没接讲题助手", "填好一个 AI 接口（地址、密钥、模型）后，就能在这里拍题、打字随时问，一步步讲、随时追问。只要设置一次。", pencil = false)
+                    NoteCard("还没接讲题助手", "加一个 AI 接口（DeepSeek、通义千问等），就能拍题、打字随时问，一步步讲。", pencil = false)
                     Spacer(Modifier.height(Space.s26))
-                    PrimaryButton("去设置讲题助手") { nav.push(Route.Settings("ai")) }
+                    PrimaryButton("去添加") { nav.push(Route.Settings("ai")) }
                 } else {
                     Box(Modifier.fillMaxWidth().padding(top = Space.xs)) {
                         Sticker(Modifier.fillMaxWidth(), pad = Space.s16) {
@@ -138,6 +140,9 @@ private fun AssistHome(onCamera: () -> Unit, onGallery: () -> Unit) {
                                 val t = input.trim()
                                 if (t.isNotEmpty()) { input = ""; scope.launch { nav.thread = repo.startFreeChat("", null, t) } }
                             }
+                            // 有不止一个模型可选时才露出来（渐进披露）
+                            if (repo.prefs.aiChannels.sumOf { it.usableModels.size } > 1)
+                                TextLink("模型：" + repo.prefs.aiModel, Modifier.align(Alignment.Start), color = c.secondary) { onModel() }
                         }
                     }
                 }
@@ -217,7 +222,7 @@ private fun DraftView(d: AssistDraft, onRetake: () -> Unit) {
             }
             LineField("题目文字（自动认出来的，可以改）", d.text, { nav.assistDraft = d.copy(text = it) },
                 placeholder = if (d.reading) "正在识字…" else "没认出文字也没关系，助手会看照片", style = Type.body)
-            if (!repo.prefs.aiVision) HText("看图没开：只会发文字，照片留着存错题用（设置里可开）", Type.capsZh, color = c.secondary)
+            if (!repo.prefs.aiVision) HText("这个模型不能看图：只发文字，照片留着存错题用", Type.capsZh, color = c.secondary)
         }
         Column(Modifier.padding(horizontal = Space.margin).padding(bottom = Space.s12)) {
             Hairline()
@@ -241,7 +246,6 @@ private fun FreeThread(id: String) {
     val busy = live != null
     var input by rememberSaveable(id) { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val thumb = rememberFileThumb(f?.image)
     val pendingConfirm = repo.agentConfirms[id]
@@ -250,14 +254,19 @@ private fun FreeThread(id: String) {
 
     Column(Modifier.fillMaxSize().imePadding()) {
         DetailHeader("助手 · 随手问", { nav.thread = null }) {
-            if (!busy) RoundKey(Glyph.Trash, "删除这串对话") { confirmDelete = true } else Spacer(Modifier.size(Size.touch))
+            // 0.5.0：不再弹确认框——删掉后给 5 秒「撤销」
+            if (!busy) RoundKey(Glyph.Trash, "删除这串对话") {
+                val undo = repo.deleteFreeChatWithUndo(id, UNDO_MS)
+                nav.thread = null
+                nav.sayUndo("已删除这串对话") { undo(); nav.thread = id }
+            } else Spacer(Modifier.size(Size.touch))
         }
         // 带了什么：照片 + 题目文字
         if (f != null && (f.image != null || f.text.isNotBlank())) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Space.margin), verticalAlignment = Alignment.CenterVertically) {
                 if (thumb != null) { Image(thumb, "题目照片", contentScale = ContentScale.Crop, modifier = Modifier.size(Size.rowPlateW, Size.rowPlateH).clip(Radius.rowPlate)); Spacer(Modifier.width(Space.s12)) }
                 Column(Modifier.weight(1f)) {
-                    HText("已带上：" + listOfNotNull(if (f.image != null) (if (repo.prefs.aiVision) "照片" else "照片没带（设置里可开）") else null, if (f.text.isNotBlank()) "题目文字" else null).joinToString(" · "), Type.capsZh, color = c.secondary)
+                    HText("已带上：" + listOfNotNull(if (f.image != null) (if (repo.prefs.aiVision) "照片" else "照片没带（模型不能看图）") else null, if (f.text.isNotBlank()) "题目文字" else null).joinToString(" · "), Type.capsZh, color = c.secondary)
                     if (f.text.isNotBlank()) HText(f.text, Type.aside, color = c.secondary, maxLines = 2)
                 }
             }
@@ -297,8 +306,8 @@ private fun FreeThread(id: String) {
             if (err != null && !busy) { Spacer(Modifier.height(Space.s10)); ErrorLine(err, retry = { repo.retryChat(id) }) }
             if (!repo.prefs.aiConfigured) {
                 Spacer(Modifier.height(Space.s10))
-                NoteCard("还没接讲题助手", "去「我的 › 讲题助手」填好接口，就能接着问。", pencil = false)
-                TextLink("去设置讲题助手") { nav.push(Route.Settings("ai")) }
+                NoteCard("还没接讲题助手", "加一个 AI 接口就能接着问。", pencil = false)
+                TextLink("去添加") { nav.push(Route.Settings("ai")) }
             }
             Spacer(Modifier.height(Space.s14))
         }
@@ -311,13 +320,6 @@ private fun FreeThread(id: String) {
         }
     }
 
-    if (confirmDelete) AlertDialog(
-        onDismissRequest = { confirmDelete = false }, containerColor = c.sticker,
-        title = { HText("删除这串对话？", Type.section) },
-        text = { HText("照片和对话都会删掉。想留着就先「存成错题」。", Type.aside, color = c.secondary) },
-        confirmButton = { TextLink("删除", color = c.error) { confirmDelete = false; scope.launch { repo.deleteFreeChat(id); nav.thread = null } } },
-        dismissButton = { TextLink("留着") { confirmDelete = false } },
-    )
 }
 
 /** 输入框 + 发送键（圆角框，最多 5 行）。 */

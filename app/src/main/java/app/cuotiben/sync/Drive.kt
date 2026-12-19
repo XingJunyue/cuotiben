@@ -8,19 +8,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 
-data class DriveFile(val id: String, val name: String, val updatedAt: Long)
-
-/** 同步用到的 Drive 调用（测试里换成假的）。 */
-interface DriveApi {
-    fun list(): List<DriveFile>
-    fun download(id: String): ByteArray
-    /** 新建或覆盖。返回 fileId。 */
-    fun put(existingId: String?, name: String, mime: String, data: ByteArray, updatedAt: Long): String
-    fun delete(id: String)
-}
-
 /** Google Drive v3 REST，只在 appDataFolder（应用私有、对用户隐藏的空间）里读写。 */
-class Drive(private val token: String) : DriveApi {
+class Drive(private val token: String) : CloudStore {
     private val api = "https://www.googleapis.com/drive/v3"
     private val upload = "https://www.googleapis.com/upload/drive/v3"
     private val json = "application/json; charset=UTF-8".toMediaType()
@@ -33,8 +22,8 @@ class Drive(private val token: String) : DriveApi {
         }
     }
 
-    override fun list(): List<DriveFile> {
-        val out = mutableListOf<DriveFile>()
+    override fun list(): List<CloudFile> {
+        val out = mutableListOf<CloudFile>()
         var page: String? = null
         do {
             val u = "$api/files".toHttpUrl().newBuilder()
@@ -47,7 +36,7 @@ class Drive(private val token: String) : DriveApi {
             for (i in 0 until (arr?.length() ?: 0)) {
                 val f = arr!!.getJSONObject(i)
                 val up = f.optJSONObject("appProperties")?.optString("updatedAt")?.toLongOrNull() ?: 0L
-                out += DriveFile(f.getString("id"), f.getString("name"), up)
+                out += CloudFile(f.getString("id"), f.getString("name"), up)
             }
             page = o.optString("nextPageToken").takeIf { it.isNotEmpty() }
         } while (page != null)

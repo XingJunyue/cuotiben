@@ -46,8 +46,10 @@ sealed interface Route {
     data class Export(val ids: List<String>?) : Route
     data object Exam : Route
     data object Subjects : Route
-    /** 「我的」里的二级设置页：[section] = ai / notebook / data。 */
+    /** 「我的」里的二级设置页：[section] = ai / notebook / data / sync / sync-gdrive / sync-webdav / sync-baidu。 */
     data class Settings(val section: String) : Route
+    /** 讲题助手的一个渠道（编辑页）。 */
+    data class Channel(val id: String) : Route
 }
 
 /** 「助手」栏拍好还没问的题：[image] 裁好的照片，[text] 识别出的文字（可改），[reading] 正在识字。 */

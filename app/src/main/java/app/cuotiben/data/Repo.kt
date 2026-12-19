@@ -259,7 +259,7 @@ class Repo(private val ctx: Context) {
         val requeue = prefs.notebookEnabled && (old == null || old.notebookSource == null || notebookContentChanged(old, q))
         // 删掉的图片：Drive 上的旧图一并删掉（后台）
         val gone = removed.mapNotNull { it.driveId }
-        if (gone.isNotEmpty()) scope.launch { runCatching { driveToken()?.let { t -> gone.forEach { Drive(t).delete(it) } } } }
+        if (gone.isNotEmpty()) scope.launch { runCatching { cloud()?.let { st -> gone.forEach { st.delete(it) } } } }
         writeKeepingNotebook(q, requeue)
         requestSync()
         if (autoClassify && prefs.aiConfigured && prefs.aiAutoSubject) scope.launch { runCatching { classifyAfterSave(q.id) } }
@@ -331,16 +331,16 @@ class Repo(private val ctx: Context) {
 
     private suspend fun ensureThumb(img: QImage): java.io.File? = images.thumb(img.key) ?: run {
         val did = img.driveId ?: return null
-        val t = driveToken() ?: return null
-        runCatching { images.saveThumbFromRemote(img.key, Drive(t).download(did)) }
+        val st = cloud() ?: return null
+        runCatching { images.saveThumbFromRemote(img.key, st.download(did)) }
         images.thumb(img.key)
     }
 
     /** 一道题所有图片的字节（按 题干→我的解法→标准解答），本地没有的从 Drive 取；给 PDF / 笔记本。 */
-    suspend fun imageBytes(q: Question, driveTok: String? = null): List<Pair<String, ByteArray>> = withContext(Dispatchers.IO) {
-        val tok = driveTok ?: if (q.imageList.any { images.bestLocalBytes(it.key) == null }) runCatching { driveToken() }.getOrNull() else null
+    suspend fun imageBytes(q: Question, store: CloudStore? = null): List<Pair<String, ByteArray>> = withContext(Dispatchers.IO) {
+        val st = store ?: if (q.imageList.any { images.bestLocalBytes(it.key) == null }) cloud() else null
         q.imageList.sortedBy { QImage.groups.indexOf(it.group) }.mapNotNull { img ->
-            val b = images.bestLocalBytes(img.key) ?: img.driveId?.let { did -> tok?.let { t -> runCatching { Drive(t).download(did) }.getOrNull() } }
+            val b = images.bestLocalBytes(img.key) ?: img.driveId?.let { did -> st?.let { s -> runCatching { s.download(did) }.getOrNull() } }
             b?.let { QImage.label(img.group) to it }
         }
     }
@@ -384,24 +384,46 @@ class Repo(private val ctx: Context) {
 
     suspend fun driveToken(): String? = if (!prefs.signedIn) null else GoogleAuth.token(ctx, GoogleAuth.DRIVE, prefs.account)
 
+    /** 某个后端的存储；没配好 / 拿不到授权时返回 null。 */
+    internal suspend fun cloudFor(backend: String): CloudStore? {
+        cloudOverride?.let { return it(backend) }
+        return when (backend) {
+            Backends.GDRIVE -> driveToken()?.let { driveApi(it) }
+            Backends.WEBDAV -> if (prefs.backendReady(Backends.WEBDAV)) VersionedStore(WebDavFolder(prefs.davUrl, prefs.davUser, prefs.davPass(), prefs.davFolder)) else null
+            Backends.BAIDU -> if (prefs.backendReady(Backends.BAIDU)) VersionedStore(BaiduPanFolder(prefs.baiduToken(), app.cuotiben.BuildConfig.BAIDU_APP_DIR)) else null
+            else -> null
+        }
+    }
+
+    /** 当前后端的存储（取图片、删图片用）；拿不到返回 null。 */
+    suspend fun cloud(): CloudStore? = if (!prefs.syncReady) null else runCatching { cloudFor(prefs.syncBackend) }.getOrNull()
+
+    /** 测试用：按后端 id 给假的存储。 */
+    internal var cloudOverride: ((String) -> CloudStore?)? = null
+
     /** 返回 true 表示需要稍后重试（网络、限流）。 */
     suspend fun syncNow(): Boolean {
-      if (!prefs.signedIn) return false
+      if (!prefs.syncReady) return false
       return syncLock.withLock {
         prefs.syncing = true
+        val backend = prefs.syncBackend
         try {
-            var token = driveToken() ?: throw NeedSignIn()
-            try { syncDrive(driveApi(token)) } catch (e: HttpError) {
-                if (e.code != 401) throw e
-                GoogleAuth.invalidate(ctx, token)
-                token = driveToken() ?: throw NeedSignIn()
-                syncDrive(driveApi(token))
-            }
+            if (backend == Backends.GDRIVE && cloudOverride == null) {
+                var token = driveToken() ?: throw NeedSignIn()
+                try { syncAll(driveApi(token)) } catch (e: HttpError) {
+                    if (e.code != 401) throw e
+                    GoogleAuth.invalidate(ctx, token)
+                    token = driveToken() ?: throw NeedSignIn()
+                    syncAll(driveApi(token))
+                }
+            } else syncAll(cloudFor(backend) ?: throw NeedSignIn())
             prefs.lastSync = System.currentTimeMillis()
             prefs.syncError = ""
             false // 笔记本改为每日批量（NotebookWorker）与问助手时即时上传
         } catch (e: NeedSignIn) {
-            prefs.syncError = "需要重新登录 Google 账号"; false
+            prefs.syncError = if (backend == Backends.GDRIVE) "需要重新登录 Google 账号" else "${Backends.label(backend)}需要重新设置"; false
+        } catch (e: CloudError) {
+            prefs.syncError = e.friendly; e.retry
         } catch (e: HttpError) {
             prefs.syncError = e.friendly(); e.code == 429 || e.code >= 500
         } catch (e: java.io.IOException) {
@@ -412,11 +434,103 @@ class Repo(private val ctx: Context) {
       }
     }
 
+    /** 换后端后先搬家、对上文件 id，再照常同步。 */
+    private suspend fun syncAll(store: CloudStore) {
+        if (prefs.relinkPending) {
+            val from = prefs.migrateFrom
+            if (from.isNotEmpty() && from != prefs.syncBackend) {
+                val src = runCatching { cloudFor(from) }.getOrNull()
+                    ?: throw CloudError("连不上原来的「${Backends.label(from)}」，数据还没搬过来（同步页里可以选不搬了）")
+                migrateBetween(src, store)
+            }
+            prefs.migrateFrom = ""
+            relink(store.list())
+            prefs.relinkPending = false
+        }
+        syncDrive(store)
+    }
+
+    /**
+     * 换同步后端。[migrate]：下次同步先把旧后端里的数据（题目、对话、图片）搬到新后端一次。
+     * 本机数据不动；本机记的云端文件 id 在下次同步时对上新后端。
+     */
+    fun switchBackend(to: String, migrate: Boolean) {
+        val from = prefs.syncBackend
+        if (to == from) { requestSync(); return }
+        prefs.syncBackend = to
+        prefs.migrateFrom = if (migrate) from else ""
+        prefs.relinkPending = true
+        prefs.lastSync = 0L
+        prefs.syncError = ""
+        runCatching { if (prefs.syncReady) scheduleHourlySync(ctx) else cancelHourlySync(ctx) }
+        requestSync()
+    }
+
+    /** 在 Drive 设置页点了登录：登录成功后换到 Drive（值 = 要不要搬旧数据）。 */
+    var pendingDriveSwitch: Boolean? = null
+    fun onDriveSignedIn() { val m = pendingDriveSwitch ?: return; pendingDriveSwitch = null; switchBackend(Backends.GDRIVE, m) }
+
+    /** WebDAV 测试连接（能登上、文件夹能建）；通过后记下，返回用时毫秒。 */
+    suspend fun testWebDav(): Long = withContext(Dispatchers.IO) {
+        val t0 = System.nanoTime()
+        davFactory(prefs.davUrl, prefs.davUser, prefs.davPass(), prefs.davFolder.ifBlank { WebDavFolder.DEFAULT_FOLDER }).check()
+        prefs.davOk = true
+        (System.nanoTime() - t0) / 1_000_000
+    }
+    internal var davFactory: (String, String, String, String) -> WebDavFolder = { u, user, pass, folder -> WebDavFolder(u, user, pass, folder) }
+
+    /** 百度网盘授权回来的令牌（[expiresSec] 秒后过期）。 */
+    fun saveBaiduToken(token: String, expiresSec: Long) {
+        prefs.setBaiduToken(token)
+        prefs.baiduExpires = System.currentTimeMillis() + expiresSec * 1000 - 60_000
+    }
+
+    /** 不搬了（旧后端连不上时）：只用本机数据。 */
+    fun skipMigration() { prefs.migrateFrom = ""; requestSync() }
+
+    /** 把 [src] 里 [dest] 没有（或更旧）的文件复制过去。返回复制了几个。 */
+    internal suspend fun migrateBetween(src: CloudStore, dest: CloudStore): Int = withContext(Dispatchers.IO) {
+        val have = dest.list().associateBy { it.name }
+        var n = 0
+        for (f in src.list()) {
+            val known = f.name.startsWith("q_") || f.name.startsWith("img_") || f.name.startsWith("f_") || f.name.startsWith("fimg_")
+            if (!known) continue
+            val d = have[f.name]
+            if (d != null && f.updatedAt <= d.updatedAt) continue
+            dest.put(d?.id, f.name, Backends.mime(f.name), src.download(f.id), f.updatedAt)
+            n++
+        }
+        n
+    }
+
+    /**
+     * 本机记的云端 id 换成 [remote]（新后端）里的；新后端缺的记录标成待同步，缺的图片标成待上传（本机有原图才传得上去）。
+     */
+    internal suspend fun relink(remote: List<CloudFile>) = withContext(Dispatchers.IO) {
+        val byName = remote.associateBy { it.name }
+        for (q in dao.allIncludingDeleted()) {
+            val rf = byName["q_${q.id}.json"]
+            val imgs = q.imageList.map { img ->
+                val r = byName["img_${img.key}.jpg"]
+                if (r != null) img.copy(driveId = r.id, uploaded = true) else img.copy(driveId = null, uploaded = false)
+            }
+            val linked = withImages(q, imgs).copy(driveFileId = rf?.id, dirty = q.dirty || rf == null || rf.updatedAt < q.updatedAt)
+            db.withTransaction {
+                val now = dao.get(q.id) ?: return@withTransaction
+                if (now.updatedAt == q.updatedAt) dao.upsert(linked.copy(notebookPending = now.notebookPending, notebookSource = now.notebookSource))
+            }
+        }
+        editFree { list -> list.map { c ->
+            val rf = byName["f_${c.id}.json"]
+            c.copy(driveFileId = rf?.id, imageDriveId = byName["fimg_${c.id}.jpg"]?.id, dirty = c.dirty || rf == null || rf.updatedAt < c.updatedAt)
+        } }
+    }
+
     /** Drive 接口（测试里换成假的）。 */
     internal var driveApi: (String) -> DriveApi = { Drive(it) }
 
     /** 测试用：不经登录，直接拿 [api] 同步一次。 */
-    internal suspend fun syncWith(api: DriveApi) = syncLock.withLock { syncDrive(api) }
+    internal suspend fun syncWith(api: DriveApi) = syncLock.withLock { syncAll(api) }
 
     private suspend fun syncDrive(drive: DriveApi) {
         val remote = drive.list()
@@ -428,7 +542,8 @@ class Repo(private val ctx: Context) {
             val l = local[id]
             if (l == null || f.updatedAt > l.updatedAt) {
                 val dec = Codec.decode(JSONObject(String(drive.download(f.id))), l)
-                val q = dec.q
+                // 图片的云端 id 以这个后端的列表为准（记录可能是从别的后端搬过来的）
+                val q = dec.q.let { d -> if (d.imageList.isEmpty()) d else withImages(d, d.imageList.map { img -> byName["img_${img.key}.jpg"]?.let { r -> img.copy(driveId = r.id, uploaded = true) } ?: img }) }
                 db.withTransaction {
                     // 笔记本状态只在本机有意义：取库里最新的（下载途中笔记本上传可能刚改过）
                     val fresh = dao.get(id)
@@ -494,7 +609,7 @@ class Repo(private val ctx: Context) {
             }
             val (r, msgs) = FreeChat.fromJson(JSONObject(String(drive.download(f.id))))
             if (r.id != id) continue
-            applyFree(r.copy(driveFileId = f.id, dirty = false), msgs, imageBytes = null, drive = drive)
+            applyFree(r.copy(driveFileId = f.id, dirty = false, imageDriveId = byName["fimg_${id}.jpg"]?.id ?: r.imageDriveId), msgs, imageBytes = null, drive = drive)
         }
         for (c in allFreeChats.filter { it.dirty }) {
             val rf = byName["f_${c.id}.json"]
@@ -543,9 +658,9 @@ class Repo(private val ctx: Context) {
         val c = freeChat(id) ?: return null
         c.image?.takeIf { java.io.File(it).exists() }?.let { return it }
         val did = c.imageDriveId ?: return null
-        val tok = runCatching { driveToken() }.getOrNull() ?: return null
+        val st = cloud() ?: return null
         val file = java.io.File(freeDir, "$id.jpg")
-        return runCatching { file.writeBytes(driveApi(tok).download(did)); file.path }.getOrNull()?.also { p ->
+        return runCatching { file.writeBytes(st.download(did)); file.path }.getOrNull()?.also { p ->
             editFree { list -> list.map { if (it.id == id) it.copy(image = p) else it } }
         }
     }
@@ -654,7 +769,7 @@ class Repo(private val ctx: Context) {
         if (api == null) { prefs.notebookError = "笔记本需要重新授权（在「我的」里点一下授权）"; return@withLock false }
         try {
             val subjects = (listOfNotNull(subject) + pending.map { it.subjectId }).distinct()
-            val driveTok = if (pending.any { q -> q.imageList.any { images.bestLocalBytes(it.key) == null } }) runCatching { driveToken() }.getOrNull() else null
+            val driveTok = if (pending.any { q -> q.imageList.any { images.bestLocalBytes(it.key) == null } }) cloud() else null
             for (s in subjects) {
                 var nb = ensureNotebook(api, s)
                 val qs = pending.filter { it.subjectId == s }.sortedBy { it.serial }
@@ -919,15 +1034,72 @@ class Repo(private val ctx: Context) {
         }
     }
 
+    // ——————————————— 0.5.0：讲题助手渠道 ———————————————
+
+    /** 渠道探测用的客户端（测试里换成假的）。 */
+    internal var probe: (String, String) -> AiProbe = { base, key -> AiProbe(base, key) }
+
+    /** 新建一个空渠道，返回 id。 */
+    fun newChannel(): String {
+        val id = "ch-" + UUID.randomUUID().toString().take(8)
+        prefs.upsertChannel(AiChannel(id, "", ""))
+        return id
+    }
+
+    /** 调 /models 拿模型列表（已勾选的保留）。 */
+    suspend fun fetchModels(channelId: String): List<String> = withContext(Dispatchers.IO) {
+        val c = prefs.channel(channelId) ?: throw CloudError("渠道不存在")
+        if (!c.baseUrl.startsWith("http")) throw CloudError("先填好 Base URL")
+        if (prefs.channelKey(c.id).isEmpty()) throw CloudError("先填好 API Key")
+        val l = probe(c.baseUrl, prefs.channelKey(c.id)).listModels()
+        val now = prefs.channel(channelId) ?: c
+        prefs.upsertChannel(now.copy(models = (l + now.enabled).distinct().sorted()))
+        l
+    }
+
+    /** 测试连接：发一句很短的话量延迟；通了再顺便探测能不能调用工具、能不能看图。 */
+    suspend fun testChannel(channelId: String): AiChannel = withContext(Dispatchers.IO) {
+        val c = prefs.channel(channelId) ?: throw CloudError("渠道不存在")
+        val model = c.usableModels.firstOrNull() ?: throw CloudError("先勾选至少一个模型")
+        val p = probe(c.baseUrl, prefs.channelKey(c.id))
+        val r = p.ping(model)
+        var tools = c.tools; var vision = c.vision
+        if (r.ok) {
+            val t = p.ping(model, tools = true)
+            tools = if (t.ok) true else if (t.rejected) false else tools
+            val v = p.ping(model, imageB64 = probeImage())
+            vision = if (v.ok) true else if (v.rejected) false else vision
+        }
+        val now = prefs.channel(channelId) ?: c
+        val out = now.copy(ok = r.ok, latencyMs = r.latencyMs, error = r.error, tools = tools, vision = vision)
+        prefs.upsertChannel(out)
+        if (tools == true) {
+            val keys = out.usableModels.map { out.baseUrl + "|" + it }.toSet()
+            prefs.aiNoToolsJson = JSONArray(noToolsList().filter { it !in keys }).toString()
+        }
+        out
+    }
+
+    /** 探测看图用的一张 64×64 小图（JPEG，base64）。 */
+    private fun probeImage(): String {
+        val b = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        b.eraseColor(android.graphics.Color.rgb(200, 40, 40))
+        val out = java.io.ByteArrayOutputStream()
+        b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
     // ——————————————— 0.4.0：助手操作 App（工具调用） ———————————————
 
     /** 助手用的模型（测试里换成假的）。 */
     internal var chatModel: () -> ChatModel = { ai() }
 
     private fun toolsKey() = prefs.aiBaseUrl + "|" + prefs.aiModel
+    /** 0.5.0：渠道里手动关掉了「工具调用」也算不支持。 */
+    private fun channelNoTools() = prefs.currentChannel?.tools == false
     private fun noToolsList(): List<String> = runCatching { JSONArray(prefs.aiNoToolsJson).let { a -> (0 until a.length()).map { a.optString(it) } } }.getOrDefault(emptyList())
     /** 当前接口和模型是否还没被认定为「不支持工具调用」。 */
-    fun toolsSupported(): Boolean = toolsKey() !in noToolsList()
+    fun toolsSupported(): Boolean = !channelNoTools() && toolsKey() !in noToolsList()
     internal fun markToolsUnsupported() {
         val k = toolsKey()
         val l = noToolsList()
@@ -1134,7 +1306,32 @@ class Repo(private val ctx: Context) {
     private val freeDir get() = java.io.File(ctx.filesDir, "free").apply { mkdirs() }
 
     /** 最近的对话（每串的最后一条消息）：随手问 + 题目详情里问过的。 */
-    fun threads(limit: Int = 40): Flow<List<ChatMsg>> = dao.observeThreads(limit)
+    fun threads(limit: Int = 40): Flow<List<ChatMsg>> =
+        kotlinx.coroutines.flow.combine(dao.observeThreads(limit), hiddenThreads) { l, h -> if (h.isEmpty()) l else l.filter { it.questionId !in h } }
+
+    /** 刚删、还在撤销窗口里的随手问（列表里先藏起来）。 */
+    private val hiddenThreads = kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>())
+
+    /** 0.5.0：删随手问不再弹确认框——先藏起来，[delayMs] 后才真删；返回撤销。 */
+    fun deleteFreeChatWithUndo(id: String, delayMs: Long): () -> Unit {
+        hiddenThreads.value = hiddenThreads.value + id
+        val job = scope.launch {
+            delay(delayMs)
+            runCatching { deleteFreeChat(id) }
+            pendingDeletes.remove("free:$id")
+            hiddenThreads.value = hiddenThreads.value - id
+        }
+        pendingDeletes["free:$id"] = job
+        return { if (pendingDeletes.remove("free:$id")?.also { it.cancel() } != null) hiddenThreads.value = hiddenThreads.value - id }
+    }
+
+    /** 0.5.0：清空题目对话不再弹确认框——清空后返回一个能恢复原对话的撤销。 */
+    suspend fun clearChatWithUndo(id: String): suspend () -> Unit = withContext(Dispatchers.IO) {
+        val old = dao.chatFor(id)
+        clearChat(id)
+        val undo: suspend () -> Unit = { withContext(Dispatchers.IO) { dao.replaceChat(id, old); touch(id) { it } } }
+        undo
+    }
 
     /** 新开一串随手问（还不发消息）。[image] 为裁好的题目照片，复制进应用私有目录。 */
     suspend fun createFreeChat(text: String, image: Uri?): String = withContext(Dispatchers.IO) {
@@ -1331,13 +1528,14 @@ class Repo(private val ctx: Context) {
 
     suspend fun backupJson(includeImages: Boolean): ByteArray = withContext(Dispatchers.IO) {
         val logs = dao.allLogs().groupBy { it.questionId }
+        val store = if (includeImages) cloud() else null
         val arr = JSONArray()
         for (q in dao.all()) {
             val o = Codec.toJson(q, logs[q.id] ?: emptyList(), dao.chatFor(q.id))
             if (includeImages && q.imageList.isNotEmpty()) {
                 val data = JSONObject()
                 for (img in q.imageList) {
-                    val b = images.bestLocalBytes(img.key) ?: img.driveId?.let { did -> driveToken()?.let { runCatching { Drive(it).download(did) }.getOrNull() } }
+                    val b = images.bestLocalBytes(img.key) ?: img.driveId?.let { did -> store?.let { st -> runCatching { st.download(did) }.getOrNull() } }
                     if (b != null) data.put(img.key, Base64.encodeToString(b, Base64.NO_WRAP))
                 }
                 o.put("imageData", data)
@@ -1350,7 +1548,7 @@ class Repo(private val ctx: Context) {
             val o = FreeChat.toJson(c, dao.chatFor(c.id))
             if (includeImages) {
                 val b = c.image?.let { java.io.File(it) }?.takeIf { it.exists() }?.readBytes()
-                    ?: c.imageDriveId?.let { did -> driveToken()?.let { t -> runCatching { driveApi(t).download(did) }.getOrNull() } }
+                    ?: c.imageDriveId?.let { did -> store?.let { st -> runCatching { st.download(did) }.getOrNull() } }
                 if (b != null) o.put("imageData", Base64.encodeToString(b, Base64.NO_WRAP))
             }
             free.put(o)

@@ -41,7 +41,6 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
     val err = repo.chatError[q.id]
     val busy = live != null
     var input by rememberSaveable(q.id) { mutableStateOf("") }
-    var confirmClear by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val pendingConfirm = repo.agentConfirms[q.id]
     LaunchedEffect(msgs.size, live?.length, visible, pendingConfirm) { if (visible) scroll.animateScrollTo(scroll.maxValue) }
@@ -54,13 +53,16 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
     fun send(text: String, kind: String = "") { if (!busy && text.isNotBlank()) repo.sendChat(q.id, text, kind) }
 
     BottomSheet(visible, onDismiss, "助手 · No. ${q.serial}", fill = true, trailing = {
-        if (msgs.isNotEmpty() && !busy) RoundKey(Glyph.Trash, "清空对话") { confirmClear = true }
+        // 0.5.0：不再弹确认框——清空后给 5 秒「撤销」
+        if (msgs.isNotEmpty() && !busy) RoundKey(Glyph.Trash, "清空对话") {
+            scope.launch { val undo = repo.clearChatWithUndo(q.id); nav.sayUndo("对话已清空") { scope.launch { undo() } } }
+        }
     }) {
         // 带了什么给助手：一眼看清，不用自己再贴题
         val attached = buildList {
             add("题目")
             val n = q.imageList.size
-            if (n > 0) add(if (repo.prefs.aiVision) "${minOf(n, 3)} 张图" else "图片没带（设置里可开）")
+            if (n > 0) add(if (repo.prefs.aiVision) "${minOf(n, 3)} 张图" else "图片没带（模型不能看图）")
             if (q.wrongAnswer.isNotBlank()) add("我的错解")
             if (q.correctAnswer.isNotBlank()) add("正确答案")
             if (q.note.isNotBlank()) add("笔记")
@@ -72,9 +74,9 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
         if (!repo.prefs.aiConfigured) {
             Column(Modifier.padding(horizontal = Space.margin)) {
                 Spacer(Modifier.height(Space.s10))
-                NoteCard("还没接讲题助手", "填好一个 AI 接口（地址、密钥、模型）后，就能在这里一步步讲题、随时追问。只要设置一次。", pencil = false)
+                NoteCard("还没接讲题助手", "加一个 AI 接口（DeepSeek、通义千问等），就能一步步讲题、随时追问。", pencil = false)
                 Spacer(Modifier.height(Space.s26))
-                PrimaryButton("去设置讲题助手") { onDismiss(); nav.push(Route.Settings("ai")) }
+                PrimaryButton("去添加") { onDismiss(); nav.push(Route.Settings("ai")) }
                 if (onNotebook != null) TextLink("先在笔记本里问", Modifier.align(Alignment.CenterHorizontally), onClick = onNotebook)
             }
         } else {
@@ -82,8 +84,6 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
                 Spacer(Modifier.height(Space.s7))
                 if (msgs.isEmpty() && !busy) {
                     HText("先给思路，再一步步讲，关键处会停下来问你。也可以直接打字问。", Type.aside, color = c.secondary)
-                } else if (msgs.isNotEmpty()) {
-                    HText("这道题的对话都留着 · 共 ${msgs.size} 条 · 接着问就行", Type.capsZh, color = c.faint)
                 }
                 val lastAssistant = msgs.indexOfLast { it.role == "assistant" && it.kind != Repo.CHAT_ACTION }
                 msgs.forEachIndexed { i, m ->
@@ -131,13 +131,6 @@ fun ChatSheet(q: Question, visible: Boolean, autoStart: Boolean = false, onNoteb
         }
     }
 
-    if (confirmClear) AlertDialog(
-        onDismissRequest = { confirmClear = false }, containerColor = c.sticker,
-        title = { HText("清空这道题的对话？", Type.section) },
-        text = { HText("已存进笔记和「举一反三」的内容不受影响。", Type.aside, color = c.secondary) },
-        confirmButton = { TextLink("清空", color = c.error) { confirmClear = false; scope.launch { repo.clearChat(q.id) } } },
-        dismissButton = { TextLink("留着") { confirmClear = false } },
-    )
 }
 
 @Composable

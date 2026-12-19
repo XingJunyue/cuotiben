@@ -148,7 +148,20 @@ class ScreenshotTest {
         nav { it.nav.thread = null; it.nav.tab = 0 }
         nav { it.nav.push(Route.Subjects) }; shot("25-subjects")
         nav { it.nav.pop() }
+        compose.runOnIdle {
+            val p = app.repo.prefs
+            p.aiChannels.firstOrNull()?.let { ch -> p.upsertChannel(ch.copy(name = "DeepSeek", baseUrl = "https://api.deepseek.com/v1", models = listOf("deepseek-chat", "deepseek-reasoner"), enabled = listOf("deepseek-chat"), ok = true, latencyMs = 640, vision = false, tools = true)) }
+            val id2 = app.repo.newChannel()
+            p.upsertChannel(p.channel(id2)!!.copy(name = "硅基流动", baseUrl = "https://api.siliconflow.cn/v1", models = listOf("Qwen/Qwen2.5-VL-72B-Instruct"), enabled = listOf("Qwen/Qwen2.5-VL-72B-Instruct")))
+        }
         nav { it.nav.push(Route.Settings("ai")) }; shot("26-settings-ai")
         nav { it.nav.pop() }
+        app.repo.prefs.aiChannels.firstOrNull()?.let { ch -> nav { it.nav.push(Route.Channel(ch.id)) }; shot("27-channel"); nav { it.nav.pop() } }
+        nav { it.nav.push(Route.Settings("sync")) }; shot("28-sync")
+        nav { it.nav.pop() }
+        nav { it.nav.push(Route.Settings("sync-webdav")) }; shot("29-sync-webdav")
+        nav { it.nav.pop() }
+        nav { it.nav.tab = Tabs.ME }; shot("30-me")
+        nav { it.nav.tab = 0 }
     }
 }

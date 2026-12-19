@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
                 "stats" -> { nav.stack.clear(); nav.tab = Tabs.STATS }
                 "notebook" -> nav.push(Route.Settings("notebook"))
                 "backup" -> nav.push(Route.Settings("data"))
+                "sync" -> nav.push(Route.Settings("sync"))
                 "subjects" -> nav.push(Route.Subjects)
                 "exams" -> nav.push(Route.Exam)
             }
@@ -127,7 +128,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showApp() {
-        runCatching { if (repo.prefs.signedIn) repo.requestSync() }
+        runCatching { if (repo.prefs.syncReady) repo.requestSync() }
         setContent {
             val dark = repo.prefs.darkFollowSystem && isSystemInDarkTheme()
             HatchTheme(dark) {
@@ -168,8 +169,8 @@ class MainActivity : ComponentActivity() {
                 val res = Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(r.data)
                 repo.prefs.signedIn = res.accessToken != null
                 GoogleAuth.emailOf(res)?.let { repo.prefs.account = it }
-                if (repo.prefs.signedIn) { repo.prefs.syncError = ""; nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) } }
-            }.onFailure { repo.prefs.syncError = authError(it) }
+                if (repo.prefs.signedIn) { repo.prefs.syncError = ""; repo.onDriveSignedIn(); nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) } }
+            }.onFailure { repo.pendingDriveSwitch = null; repo.prefs.syncError = authError(it) }
         }
         val nbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r: ActivityResult ->
             runCatching {
@@ -208,17 +209,17 @@ class MainActivity : ComponentActivity() {
                         if (res.hasResolution()) driveLauncher.launch(IntentSenderRequest.Builder(res.pendingIntent!!.intentSender).build())
                         else {
                             repo.prefs.signedIn = true; GoogleAuth.emailOf(res)?.let { repo.prefs.account = it }
-                            repo.prefs.syncError = ""; nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) }
+                            repo.prefs.syncError = ""; repo.onDriveSignedIn(); nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) }
                         }
                     }
-                    .onFailure { repo.prefs.syncError = authError(it) }
+                    .onFailure { repo.pendingDriveSwitch = null; repo.prefs.syncError = authError(it) }
             }
         }
         nav.signOut = {
             lifecycleScope.launch {
                 runCatching { repo.driveToken()?.let { GoogleAuth.invalidate(this@MainActivity, it) } }
                 repo.prefs.signedIn = false; repo.prefs.notebookAuthorized = false; nav.say("已退出，本地错题仍保留")
-                runCatching { app.cuotiben.data.Repo.cancelHourlySync(this@MainActivity) }
+                if (repo.prefs.syncBackend == app.cuotiben.data.Backends.GDRIVE) runCatching { app.cuotiben.data.Repo.cancelHourlySync(this@MainActivity) }
             }
         }
         nav.authorizeNotebook = {
@@ -286,6 +287,7 @@ class MainActivity : ComponentActivity() {
                         Route.Exam -> ExamScreen()
                         Route.Subjects -> SubjectsScreen()
                         is Route.Settings -> SettingsScreen(r.section)
+                        is Route.Channel -> ChannelScreen(r.id)
                     }
                 }
             }

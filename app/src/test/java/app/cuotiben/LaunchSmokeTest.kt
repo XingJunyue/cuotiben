@@ -195,6 +195,20 @@ class LaunchSmokeTest {
         compose.waitForIdle()
         // 0.3 重设计：二级设置页、首页拍题入口（Robolectric 里没有相机，只要不崩）
         for (sec in listOf("ai", "notebook", "data")) { push(Route.Settings(sec)); pop() }
+        // 0.5.0：同步页（选后端 + 文件备份打样）、各后端设置页、讲题助手渠道列表与渠道编辑
+        push(Route.Settings("sync"))
+        waitText("同步到哪里", "同步页：选后端"); waitText("坚果云", "WebDAV 后端"); waitText("文件备份", "文件备份卡片"); waitText("即将推出", "文件备份打样")
+        if (!app.cuotiben.data.Backends.baiduAvailable) waitText("即将支持", "没有 AppKey 时百度网盘显示即将支持")
+        pop()
+        push(Route.Settings("sync-webdav")); waitText("应用密码", "WebDAV 设置页"); waitText("先填好账号和应用密码", "WebDAV 主按钮"); pop()
+        push(Route.Settings("sync-gdrive")); waitText("登录 Google 账号", "Drive 设置页"); pop()
+        push(Route.Settings("sync-baidu")); waitText("百度网盘", "百度网盘设置页"); pop()
+        push(Route.Settings("ai")); waitText("新对话默认", "讲题助手：新对话默认"); waitText("个渠道", "渠道计数"); waitText("沿用上次", "分段切换"); pop()
+        val chId = app.repo.newChannel()
+        push(Route.Channel(chId)); waitText("获取模型列表", "渠道编辑页"); waitText("DeepSeek", "常用地址预设"); waitText("先选一个模型", "渠道主按钮"); pop()
+        compose.activityRule.scenario.onActivity { it.nav.tab = Tabs.ME }; compose.waitForIdle()
+        waitText("开启同步", "「我的」没开同步时的主按钮")
+        compose.activityRule.scenario.onActivity { it.nav.tab = 0 }; compose.waitForIdle()
         push(Route.Edit(null, camera = true)); pop()
         push(Route.Detail(qid, chat = true, autoAsk = false)); waitText("已带上", "对话 sheet 显示带了什么"); pop()
         cycleTabs("v020")

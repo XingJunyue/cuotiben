@@ -68,7 +68,7 @@ private fun rememberGridMemory(key: String): LazyGridState {
 @Composable
 private fun SelectionHeader(selected: MutableList<String>) {
     val nav = LocalNav.current
-    ScreenHeader("已选 ${selected.size} 题 · 长按可多选", "导出选中") {
+    ScreenHeader("已选 ${selected.size} 题", "导出选中") {
         RoundKey(Glyph.Export, "导出 PDF") { nav.push(Route.Export(selected.toList())); selected.clear() }
         RoundKey(Glyph.Close, "取消选择") { selected.clear() }
     }
