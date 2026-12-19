@@ -62,7 +62,8 @@ fun ColumnScope.SyncSettings() {
     HatchSheet {
         Backends.all.forEachIndexed { i, id ->
             if (i > 0) Hairline()
-            BackendRow(id, current = id == cur)
+            // 全新安装还没设置过：默认后端不打勾、不写「需要重新设置」
+            BackendRow(id, current = id == cur && (p.syncReady || p.lastSync > 0L))
         }
     }
 
