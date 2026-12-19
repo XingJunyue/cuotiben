@@ -28,7 +28,6 @@ import app.cuotiben.data.AiSuggestion
 import app.cuotiben.data.Draft
 import app.cuotiben.data.ErrorCause
 import app.cuotiben.data.QImage
-import app.cuotiben.ocr.Ocr
 import app.cuotiben.ui.*
 import app.cuotiben.ui.components.*
 import app.cuotiben.ui.theme.*
@@ -38,20 +37,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** 识字结果填进对应的栏：空栏直接填，非空就接在后面。 */
-fun fillOcr(d: Draft, group: String, text: String): Draft {
-    fun merge(old: String) = if (old.isBlank()) text else old.trimEnd() + "\n" + text
-    return when (group) {
-        QImage.MINE -> d.copy(wrongAnswer = merge(d.wrongAnswer))
-        QImage.ANS -> d.copy(correctAnswer = merge(d.correctAnswer))
-        else -> d.copy(text = merge(d.text))
-    }
-}
-
-private fun fieldName(group: String) = when (group) { QImage.MINE -> "我的错解"; QImage.ANS -> "正确答案"; else -> "题目" }
-
 /**
- * 记题 / 编辑。拍照流程一气呵成：拍（或相册/分享进来）→ 裁剪旋转 → 自动识字填进对应栏 → 一排错因标签 → 保存。
+ * 记题 / 编辑。拍照流程一气呵成：拍（或相册/分享进来）→ 裁剪旋转 → 一排错因标签 → 保存。
+ * 文字栏都可以自己填、都不是必填；接了能看图的 AI 时，保存后在后台读图补空栏（见 Repo.aiAfterSave）。
  * [shared] = 从别的应用分享进来的图片（本地文件路径），打开后直接进裁剪。
  */
 @Composable
@@ -75,8 +63,7 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
     // 拍照流程
     var group by remember { mutableStateOf(QImage.Q) }
     val cropQueue = remember { mutableStateListOf<Uri>() }
-    var ocrBusy by remember { mutableIntStateOf(0) }
-    // 次要栏（错解、答案、笔记、标签、知识点）默认收起；编辑已有内容或识字填进去时自动展开
+    // 次要栏（错解、答案、笔记、标签、知识点）默认收起；编辑已有内容时自动展开
     var more by remember { mutableStateOf(false) }
     var startDraft by remember { mutableStateOf<Draft?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
@@ -133,17 +120,10 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
             val f = maxOf(1, maxOf(bmp.width, bmp.height) / 480)
             android.graphics.Bitmap.createScaledBitmap(bmp, bmp.width / f, bmp.height / f, true).asImageBitmap()
         }.getOrElse { bmp.asImageBitmap() }
-        if (Ocr.available) {
-            ocrBusy++
-            scope.launch {
-                val text = Ocr.recognize(bmp)
-                ocrBusy--
-                if (text != null) { d = fillOcr(d, g, text); if (g != QImage.Q) more = true; nav.say("识别出文字，已填进「${fieldName(g)}」，可以改") }
-                else nav.say("没认出文字，可以手动输入")
-            }
-        }
     }
 
+    // 接了能看图的 AI 且开着「自动识别题目文字」：空栏保存后由 AI 读图补上（只是占位提示，不打扰）
+    val aiReads = repo.prefs.aiConfigured && repo.prefs.aiVision && repo.prefs.aiAutoRead
     val subjectList = repo.subjects
     val subjects = subjectList.map { it.name }
     val selectedSubject = subjectList.indexOfFirst { it.id == d.subjectId }.let { if (it >= 0) it else subjects.indexOf(d.subject) }
@@ -195,11 +175,8 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
         DetailHeader(if (id == null) "记一道错题" else "编辑错题", { leave() }, Glyph.Close)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
           Column(Modifier.padding(horizontal = Space.margin)) {
-            // —— 照片：拍 → 裁 → 识字 ——
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                HText(if (photoCount == 0) "照片（拍题目，文字自动认出来）" else "照片 · 下一张拍的是", Type.caps, color = c.secondary, modifier = Modifier.weight(1f))
-                if (ocrBusy > 0) { LoadingDots(); Spacer(Modifier.width(Space.s7)); HText("正在识字", Type.caps, color = c.secondary) }
-            }
+            // —— 照片：拍 → 裁 ——
+            HText(if (photoCount == 0) "照片（拍下题目就能存）" else "照片 · 下一张拍的是", Type.caps, color = c.secondary)
           }
           // 第二张起再问拍的是哪一部分（题干 / 我的解法 / 标准解答）；第一张默认就是题干
           if (photoCount > 0) TextTabs(QImage.groups.map { QImage.label(it) }, QImage.groups.indexOf(group)) { group = QImage.groups[it] }
@@ -217,7 +194,7 @@ fun EditScreen(id: String?, shared: List<String> = emptyList(), camera: Boolean 
               }
           }
           Column(Modifier.padding(horizontal = Space.margin)) {
-            LineField("题目", d.text, { d = d.copy(text = it) }, placeholder = "拍照后自动识别；也可以只写关键句")
+            LineField("题目", d.text, { d = d.copy(text = it) }, placeholder = if (aiReads) "可不填；保存后 AI 会读图补上" else "可不填；也可以只写关键句")
             Spacer(Modifier.height(Space.s7))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 HText("科目", Type.caps, color = c.secondary, modifier = Modifier.weight(1f))

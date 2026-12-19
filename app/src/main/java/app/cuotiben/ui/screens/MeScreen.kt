@@ -50,7 +50,7 @@ fun MeScreen() {
                 TextLink("同步设置", Modifier.align(Alignment.Start)) { nav.push(Route.Settings("sync")) }
             } else {
                 HText("开了同步，换手机、重装都不丢题。可以用 Google Drive、坚果云等。", Type.aside, color = c.secondary)
-                if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); ErrorLine(p.syncError) }
+                if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); SyncErrorLine(p.syncError) }
                 Spacer(Modifier.height(Space.s14))
                 PrimaryButton("开启同步") { nav.push(Route.Settings("sync")) }
             }

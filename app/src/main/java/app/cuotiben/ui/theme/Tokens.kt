@@ -76,6 +76,8 @@ object Size {
     val detailPlateW = 122.dp; val detailPlateH = 162.dp
     val dayPlateW = 33.dp; val dayPlateH = 42.dp; val calRow = 50.dp
     val ribbonW = 20.dp; val ribbonH = 38.dp; val ribbonInset = 22.dp; val ribbonRise = 8.dp
+    /** 考前冲刺堆叠卡：后面每张错位露出的边、微倾角度、页码小圆点。 */
+    val stackPeek = 7.dp; const val stackTiltA = 1.6f; const val stackTiltB = -1.2f; val pageDot = 6.dp
     val tabIcon = 20.dp; val tabBar = 64.dp; val tabSquiggle = 22.dp
     val squiggleAmp = 2.dp; val squiggleWave = 9.dp; val noteSquiggle = 76.dp
     val lineArt = 1.75.dp; val keyline = 0.9.dp; val tabWave = 1.4.dp; val plateEdge = 0.7.dp

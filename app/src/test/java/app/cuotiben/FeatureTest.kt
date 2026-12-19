@@ -10,13 +10,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.work.WorkManager
 import app.cuotiben.data.*
 import app.cuotiben.fsrs.Fsrs
-import app.cuotiben.ocr.Ocr
 import app.cuotiben.sync.AiClient
 import app.cuotiben.widget.CuotiWidget
 import app.cuotiben.fsrs.Rating
 import app.cuotiben.ui.components.Rich
 import app.cuotiben.ui.screens.CropMath
-import app.cuotiben.ui.screens.fillOcr
 import app.cuotiben.widget.WidgetData
 import app.cuotiben.widget.widgetExamLine
 import kotlinx.coroutines.flow.first
@@ -157,6 +155,42 @@ class FeatureTest {
         assertEquals(listOf("n", "f"), Analysis.upcomingExams(listOf(far, past, near), now).map { it.id })
     }
 
+    /** 0.5.1 bug：每场考试只算它选的科目。两科各有题：无机化学的考试不该算上高数的题。 */
+    @Test fun examCountsOnlyItsOwnSubjects() {
+        val now = System.currentTimeMillis()
+        val sod = Analysis.startOfDay(now)
+        val chem = Exam("c", "无机化学期末", sod + 18 * day, listOf("无机化学"), now - day)
+        val math = Exam("m", "高数期末", sod + 30 * day, listOf("高等数学"), now - day)
+        val noSubj = Exam("x", "旧考试", sod + 40 * day, emptyList(), now - day)
+        // 高数 3 道（都已到期）、化学 2 道（没到期、考前没过）
+        val qs = (1..3).map { q("m$it", "高等数学", due = now - 1000) } + (1..2).map { q("c$it", "无机化学", due = now + 5 * day) }
+        val logs = listOf(ReviewLog(questionId = "c1", rating = 3, at = now, elapsedDays = 0.0, intervalMs = day))
+
+        val pc = Analysis.planFor(chem, qs, logs, now)
+        assertEquals(2, pc.pool)
+        assertTrue("化学考试的队列里不能有高数题", pc.queue.all { it.subject == "无机化学" })
+        assertEquals(1, pc.done)
+        assertEquals("今天已过 c1，考前还剩 1 道（和配额同一口径）", 1, pc.unseen)
+        assertEquals(pc.done + pc.queue.size, pc.target)
+
+        val pm = Analysis.planFor(math, qs, logs, now)
+        assertEquals(3, pm.pool); assertEquals(0, pm.done)
+        assertTrue(pm.queue.all { it.subject == "高等数学" }); assertEquals(3, pm.queue.size)
+
+        // 该科没题：池子为空，没有进度
+        val empty = Analysis.planFor(chem, qs.filter { it.subject != "无机化学" }, emptyList(), now)
+        assertEquals(0, empty.pool); assertEquals(0, empty.target); assertTrue(empty.queue.isEmpty())
+        // 没选科目：不再当成「全部科目」
+        assertEquals(0, Analysis.planFor(noSubj, qs, logs, now).pool)
+
+        val plans = Analysis.examPlans(listOf(math, noSubj, chem), qs, logs, now)
+        assertEquals(listOf("c", "m", "x"), plans.map { it.exam.id })
+        val merged = Analysis.examPlan(listOf(math, noSubj, chem), qs, logs, now)!!
+        assertEquals("最近一场", "无机化学期末", merged.exam.name)
+        assertEquals((pc.queue + pm.queue).map { it.id }.distinct(), merged.queue.map { it.id })
+        assertEquals(5, merged.pool)
+    }
+
     @Test fun searchAndFilter() {
         val now = 100 * day
         val qs = listOf(
@@ -177,7 +211,7 @@ class FeatureTest {
         assertEquals(2, QFilter(causes = setOf("粗心"), status = 1).sheetCount)
     }
 
-    @Test fun cropMathAndOcrFill() {
+    @Test fun cropMath() {
         var r = Rect(0.1f, 0.1f, 0.9f, 0.9f)
         assertEquals(0, CropMath.pick(r, Offset(0.11f, 0.12f), 0.05f, 0.05f))
         assertEquals(2, CropMath.pick(r, Offset(0.9f, 0.88f), 0.05f, 0.05f))
@@ -191,11 +225,6 @@ class FeatureTest {
         assertEquals(1f, r.right, 1e-5f); assertEquals(1f, r.bottom, 1e-5f)
         val px = CropMath.pixels(Rect(0f, 0f, 1f, 1f), 100, 50)
         assertEquals(100, px.width()); assertEquals(50, px.height())
-        val d = Draft(text = "", wrongAnswer = "x=1")
-        assertEquals("已知 f(x)", fillOcr(d, QImage.Q, "已知 f(x)").text)
-        assertEquals("x=1\n第二步", fillOcr(d, QImage.MINE, "第二步").wrongAnswer)
-        assertEquals("答案", fillOcr(d, QImage.ANS, "答案").correctAnswer)
-        assertEquals("a\nb\n\nc", Ocr.clean("  a \n b\n\n\n\nc  "))
     }
 
     @Test fun richDetection() {
@@ -244,6 +273,8 @@ class FeatureTest {
         assertEquals("高数期末 · 还有 5 天", widgetExamLine(WidgetData(3, "高数期末", 5)))
         assertEquals("高数期末 · 今天考试", widgetExamLine(WidgetData(3, "高数期末", 0)))
         assertNull(widgetExamLine(WidgetData(0, null, null)))
+        assertEquals("高数期末 · 还有 5 天 · 今日 2 题", widgetExamLine(WidgetData(3, "高数期末", 5, 2)))
+        assertEquals("高数期末 · 还有 5 天", widgetExamLine(WidgetData(3, "高数期末", 5, 0)))
         val repo = app.repo
         repo.saveExam(Exam("w", "物理期中", Analysis.startOfDay(System.currentTimeMillis()) + 4 * day, emptyList(), System.currentTimeMillis()))
         repo.save(Draft(subject = "大学物理", text = "受力分析"))

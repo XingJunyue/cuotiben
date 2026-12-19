@@ -107,6 +107,16 @@ class ImageStore(private val ctx: Context) {
     /** 新图的文件名主体：题目 id + 随机后缀（旧版单图的主体就是题目 id）。 */
     fun newKey(questionId: String): String = questionId + "_" + java.util.UUID.randomUUID().toString().take(8)
 
+    /** AI 读图用：本地最清楚的那份（待上传原图，没有就缩略图）压成长边 ≤[maxPx] 的 JPEG。 */
+    fun readJpeg(key: String, maxPx: Int = 1600): ByteArray? = runCatching {
+        val bytes = bestLocalBytes(key) ?: return null
+        val b = decode(bytes, maxPx, 0) ?: return null
+        val out = java.io.ByteArrayOutputStream()
+        b.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        b.recycle()
+        out.toByteArray()
+    }.getOrNull()
+
     /** 缩略图（≤1280px）压成 ≤[maxPx] 的 JPEG，给 AI 看图用。 */
     fun smallJpeg(key: String, maxPx: Int = 1024): ByteArray? = runCatching {
         val f = thumb(key) ?: return null

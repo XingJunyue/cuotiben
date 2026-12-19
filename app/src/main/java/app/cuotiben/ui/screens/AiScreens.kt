@@ -77,6 +77,7 @@ fun ColumnScope.AiSettings(onPickModel: () -> Unit) {
         SectionHead("自动帮我做")
         Toggle("新题自动归到合适的科目", "没手动选科目时才改，最多等 8 秒", p.aiAutoSubject) { p.aiAutoSubject = it }
         Toggle("自动识别知识点", "知识点没填时才识别", p.aiAutoTag) { p.aiAutoTag = it }
+        Toggle("自动识别题目文字", if (p.aiVision) "保存后读图，题目、错解、答案空着才补，公式转成 LaTeX" else "当前模型不能看图，不会识别", p.aiAutoRead) { p.aiAutoRead = it }
     }
 }
 

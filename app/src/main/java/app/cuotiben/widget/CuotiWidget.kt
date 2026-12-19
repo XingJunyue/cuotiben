@@ -35,7 +35,8 @@ import app.cuotiben.ui.theme.DarkHatch
 import app.cuotiben.ui.theme.LightHatch
 
 /** 小组件显示的内容。[examDays] = 最近一场考试还有几天（当天 = 0），没有考试为 null。 */
-data class WidgetData(val due: Int, val examName: String?, val examDays: Int?)
+/** [examLeft] = 这场考试（只算它的科目）今天还要过几题；该科没题时为 null。 */
+data class WidgetData(val due: Int, val examName: String?, val examDays: Int?, val examLeft: Int? = null)
 
 /** 桌面小组件：今天到期题数 + 最近一场考试倒计时；点一下打开「复习」。 */
 class CuotiWidget : GlanceAppWidget() {
@@ -50,7 +51,9 @@ class CuotiWidget : GlanceAppWidget() {
             val now = System.currentTimeMillis()
             val due = repo.dao.dueCount(Analysis.startOfDay(now) + Fsrs.DAY)
             val e = Analysis.upcomingExams(repo.exams, now).firstOrNull()
-            return WidgetData(due, e?.name?.ifBlank { "考试" }, e?.let { Analysis.daysLeft(it, now) })
+                ?: return WidgetData(due, null, null)
+            val p = Analysis.planFor(e, repo.dao.all().filter { !it.archived }, repo.dao.allLogs(), now)
+            return WidgetData(due, e.name.ifBlank { "考试" }, p.daysLeft, if (p.pool == 0) null else p.queue.size)
         }
 
         /** 有小组件时重画；没有就什么也不做。 */
@@ -67,7 +70,9 @@ private val ink = ColorProvider(LightHatch.ink, DarkHatch.ink)
 private val secondary = ColorProvider(LightHatch.secondary, DarkHatch.secondary)
 private val green = ColorProvider(LightHatch.green, LightHatch.green)
 
-fun widgetExamLine(d: WidgetData): String? = d.examName?.let { n -> if (d.examDays == 0) "$n · 今天考试" else "$n · 还有 ${d.examDays} 天" }
+fun widgetExamLine(d: WidgetData): String? = d.examName?.let { n ->
+    (if (d.examDays == 0) "$n · 今天考试" else "$n · 还有 ${d.examDays} 天") + (d.examLeft?.takeIf { it > 0 }?.let { " · 今日 $it 题" } ?: "")
+}
 
 @Composable
 fun WidgetContent(d: WidgetData) {

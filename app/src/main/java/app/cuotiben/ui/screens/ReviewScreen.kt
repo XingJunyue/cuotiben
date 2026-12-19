@@ -46,6 +46,7 @@ fun ReviewTab() {
             val now = remember(list, logs) { System.currentTimeMillis() }
             val t = remember(list, logs) { Analysis.today(list, logs, now) }
             val plan = remember(list, logs, repo.prefs.examsJson) { Analysis.examPlan(repo.exams, list, logs, now) }
+            val plans = remember(list, logs, repo.prefs.examsJson) { Analysis.examPlans(repo.exams, list, logs, now) }
             val sod = Analysis.startOfDay(now)
             val reviewedToday = remember(logs) { logs.filter { it.at >= sod }.map { it.questionId }.toSet() }
             val upcoming = remember(list, now) { list.filter { it.due < sod + 7 * Fsrs.DAY || it.id in reviewedToday }.sortedBy { it.due }.take(30) }
@@ -60,10 +61,11 @@ fun ReviewTab() {
                             PrimaryButton("拍第一道错题") { nav.tab = 0; nav.push(Route.Edit(null, camera = true)) }
                         }
                         plan != null -> {
-                            ExamHero(plan) { if (plan.queue.isNotEmpty()) nav.push(Route.Review(ReviewMode.Exam)) }
+                            ExamStack(plans)
                             Spacer(Modifier.height(Space.s20))
                             if (plan.queue.isNotEmpty()) PrimaryButton("开始今天的冲刺") { nav.push(Route.Review(ReviewMode.Exam)) }
-                            else NoteCard("今天完成", "今天的冲刺目标达成了。明天继续，考前每道题都会过一遍。", pencil = false)
+                            else if (plan.pool > 0) NoteCard("今天完成", "今天的冲刺目标达成了。明天继续，考前每道题都会过一遍。", pencil = false)
+                            else if (t.dueNow > 0) PrimaryButton("开始复习 ${t.dueNow} 题") { nav.push(Route.Review(ReviewMode.Due)) }
                         }
                         t.dueNow > 0 -> {
                             DueHero(list.filter { it.due <= now }.minBy { it.due }, t) { nav.push(Route.Review(ReviewMode.Due)) }
@@ -122,6 +124,7 @@ fun ReviewSession(mode: ReviewMode) {
     val requeued = remember { mutableSetOf<String>() }
     val title = when (mode) {
         ReviewMode.Due -> "今日复习"; ReviewMode.Exam -> "考前冲刺"
+        is ReviewMode.ExamOf -> "考前冲刺 · " + (repo.exams.firstOrNull { it.id == mode.id }?.name?.ifBlank { null } ?: "考试")
         is ReviewMode.Filter -> "专项练习 · ${mode.key}"; is ReviewMode.Single -> "复习这道题"
         is ReviewMode.Book -> "复习 · ${mode.key}"
         is ReviewMode.Ids -> "复习 · ${mode.title}"
@@ -133,6 +136,7 @@ fun ReviewSession(mode: ReviewMode) {
         val ids = when (mode) {
             ReviewMode.Due -> qs.filter { it.due <= now }.sortedBy { it.due }.map { it.id }
             ReviewMode.Exam -> Analysis.examPlan(repo.exams, qs, logs, now)?.queue?.map { it.id } ?: emptyList()
+            is ReviewMode.ExamOf -> repo.exams.firstOrNull { it.id == mode.id }?.let { Analysis.planFor(it, qs, logs, now).queue.map { q -> q.id } } ?: emptyList()
             is ReviewMode.Filter -> Analysis.groups(qs, byQ, mode.dim).firstOrNull { it.key == mode.key }?.ids?.take(30) ?: emptyList()
             is ReviewMode.Single -> listOf(mode.id)
             is ReviewMode.Book -> qs.filter { it.due <= now && app.cuotiben.data.Shelf.keyOf(it, repo.subjects) == mode.key }.sortedBy { it.due }.map { it.id }

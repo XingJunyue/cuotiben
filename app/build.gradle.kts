@@ -90,8 +90,7 @@ dependencies {
     implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
-    // 0.2.0：识字（ML Kit 中文，模型打包在 APK 内，离线、无需 Play 服务）与桌面小组件（Glance）
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // 桌面小组件（Glance）
     implementation("androidx.glance:glance-appwidget:1.1.1")
     testImplementation("junit:junit:4.13.2")
     // 启动冒烟测试（Robolectric 真跑 CuotiApp + MainActivity，并逐个组合四个底栏页面）

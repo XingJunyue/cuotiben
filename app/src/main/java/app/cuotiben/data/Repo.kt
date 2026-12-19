@@ -43,7 +43,12 @@ data class Draft(
 )
 
 /** AI 归类结果。[subject] 一定是用户已有科目之一（或 null）；[newSubject] 是列表里没有时建议新建的名字。 */
-data class AiSuggestion(val subject: String?, val knowledge: List<String>, val newSubject: String?)
+data class AiSuggestion(val subject: String?, val knowledge: List<String>, val newSubject: String?, val texts: AiTexts? = null)
+
+/** AI 读图转出的文字（按图片分组：题干 / 我的解法 / 标准解答；公式为 LaTeX）。没读出来的为 null。 */
+data class AiTexts(val question: String?, val mine: String?, val answer: String?) {
+    val isEmpty: Boolean get() = question == null && mine == null && answer == null
+}
 
 /** 保存后后台归类留下的提示（题目详情里显示成小签）。[fromId] = 被 AI 改动前的科目 id（没改动为 null）。 */
 data class AiNote(val sug: AiSuggestion, val fromId: String?)
@@ -262,7 +267,10 @@ class Repo(private val ctx: Context) {
         if (gone.isNotEmpty()) scope.launch { runCatching { cloud()?.let { st -> gone.forEach { st.delete(it) } } } }
         writeKeepingNotebook(q, requeue)
         requestSync()
-        if (autoClassify && prefs.aiConfigured && prefs.aiAutoSubject) scope.launch { runCatching { classifyAfterSave(q.id) } }
+        // 保存后的 AI 只走一次请求：归科目 + 知识点 + 读图转文字（只补空栏）。失败/超时安静放弃，保存从不等它。
+        val wantSubject = autoClassify && prefs.aiConfigured && prefs.aiAutoSubject
+        val wantTexts = prefs.aiConfigured && prefs.aiVision && prefs.aiAutoRead && (old == null || added.isNotEmpty()) && needsTexts(q)
+        if (wantSubject || wantTexts) scope.launch { runCatching { aiAfterSave(q.id, wantSubject, wantTexts) } }
         else if (prefs.aiConfigured && prefs.aiAutoTag && q.knowledge.isBlank()) scope.launch { runCatching { autoTag(q.id) } }
         dao.get(q.id) ?: q
     }
@@ -1451,21 +1459,26 @@ class Repo(private val ctx: Context) {
      * AI 归类：把题目（看图模型再附图）和用户的科目列表发过去，要 JSON {subject, knowledge_points[], new_subject_suggestion?}。
      * 总共最多 [AI_CLASSIFY_TIMEOUT_MS]；带图失败（模型不支持看图等）时退回纯文字再试一次。
      */
-    suspend fun classify(text: String, imageB64: String?): AiSuggestion = withContext(Dispatchers.IO) {
+    suspend fun classify(text: String, imageB64: String?): AiSuggestion =
+        analyze(text, listOfNotNull(imageB64?.let { QImage.Q to it }), readGroups = emptyList(), timeoutMs = AI_CLASSIFY_TIMEOUT_MS)
+
+    /**
+     * 一次请求：归科目 + 知识点；[readGroups] 不空时顺便把这些分组的图转成文字（texts）。
+     * [images] = (分组, JPEG base64)，按顺序附上。带图失败（模型不支持看图等）时退回纯文字再试一次（只归类）。
+     */
+    private suspend fun analyze(text: String, images: List<Pair<String, String>>, readGroups: List<String>, timeoutMs: Long): AiSuggestion = withContext(Dispatchers.IO) {
         val names = prefs.subjects.map { it.name }
-        val system = "你是大学课程助教，负责把错题归到学生自己的科目里。只输出一个 JSON 对象，不要任何其他文字，格式：" +
-            "{\"subject\": \"从给定科目列表中原样选一个最合适的；都不合适就填 null\", " +
-            "\"knowledge_points\": [\"1 到 4 个考查的知识点，每个不超过 12 个字\"], " +
-            "\"new_subject_suggestion\": \"只有列表里没有合适科目时才填一个简短的新科目名（如 复变函数），否则省略\"}"
-        val user = "学生的科目列表：" + JSONArray(names).toString() + "\n" + text.ifBlank { "题目：（见图片）" }
+        val system = analyzeSystem(readGroups)
+        val user = "学生的科目列表：" + JSONArray(names).toString() + "\n" + text.ifBlank { "题目：（见图片）" } +
+            (if (images.size > 1 || readGroups.isNotEmpty()) "\n附图依次是：" + images.mapIndexed { i, (g, _) -> "图${i + 1}=${QImage.label(g)}" }.joinToString("，") else "")
         val start = System.currentTimeMillis()
         val out = try {
-            ai().complete(system, user, imageB64, AI_CLASSIFY_TIMEOUT_MS)
+            ai().complete(system, user, images.map { it.second }, timeoutMs)
         } catch (e: Exception) {
-            val left = AI_CLASSIFY_TIMEOUT_MS - (System.currentTimeMillis() - start)
-            val visionRejected = imageB64 != null && e is HttpError && e.code in 400..499 && e.code != 401 && e.code != 403 && e.code != 429
+            val left = timeoutMs - (System.currentTimeMillis() - start)
+            val visionRejected = images.isNotEmpty() && e is HttpError && e.code in 400..499 && e.code != 401 && e.code != 403 && e.code != 429
             if (!visionRejected || left < 1500) throw e
-            ai().complete(system, user, null, left)
+            ai().complete(analyzeSystem(emptyList()), user, emptyList(), minOf(left, AI_CLASSIFY_TIMEOUT_MS))
         }
         parseSuggestion(out, names)
     }
@@ -1484,10 +1497,33 @@ class Repo(private val ctx: Context) {
      * 保存后后台归类（新题、用户没自己挑科目时）：AI 选了已有的另一门就改过去，并留一个小签（详情页可撤销）；
      * 建议新科目时留「新建科目 X」。知识点为空时顺手填上。失败/超时什么都不改。
      */
-    suspend fun classifyAfterSave(id: String) = withContext(Dispatchers.IO) {
+    suspend fun classifyAfterSave(id: String) = aiAfterSave(id, wantSubject = true, wantTexts = false)
+
+    /** 每个分组第一张图（题干→我的解法→标准解答），给 AI 读图。 */
+    private suspend fun groupImages(q: Question): List<Pair<String, String>> = QImage.groups.mapNotNull { g ->
+        val img = q.imageList.firstOrNull { it.group == g } ?: return@mapNotNull null
+        ensureThumb(img)
+        val b = images.readJpeg(img.key) ?: images.smallJpeg(img.key) ?: return@mapNotNull null
+        g to Base64.encodeToString(b, Base64.NO_WRAP)
+    }
+
+    /**
+     * 保存后的后台 AI（一次请求）：[wantSubject] 归科目（新题、用户没自己挑时），[wantTexts] 把图转成文字填进空着的栏。
+     * 只补空栏，不覆盖用户已填的内容；失败/超时什么都不改，也不提示。
+     */
+    suspend fun aiAfterSave(id: String, wantSubject: Boolean, wantTexts: Boolean) = withContext(Dispatchers.IO) {
         val q = dao.get(id) ?: return@withContext
-        val sug = runCatching { classify(draftText(null, q.text, q.wrongAnswer, q.correctAnswer), imgB64(q)) }
-            .onFailure { android.util.Log.w("Repo", "classify failed: ${it.javaClass.simpleName}") }.getOrNull() ?: return@withContext
+        val read = if (wantTexts) textGroups(q) else emptyList()
+        val imgs = if (prefs.aiVision) (if (read.isNotEmpty()) groupImages(q) else listOfNotNull(imgB64(q)?.let { QImage.Q to it })) else emptyList()
+        val sug = runCatching {
+            analyze(draftText(null, q.text, q.wrongAnswer, q.correctAnswer), imgs, if (imgs.isEmpty()) emptyList() else read,
+                if (read.isNotEmpty() && imgs.isNotEmpty()) AI_READ_TIMEOUT_MS else AI_CLASSIFY_TIMEOUT_MS)
+        }.onFailure { android.util.Log.w("Repo", "ai after save failed: ${it.javaClass.simpleName}") }.getOrNull() ?: return@withContext
+        sug.texts?.takeIf { read.isNotEmpty() && !it.isEmpty }?.let { t -> touchIfChanged(id) { fillBlanks(it, t) } }
+        if (!wantSubject) {
+            if (prefs.aiAutoTag && sug.knowledge.isNotEmpty()) touchIfChanged(id) { if (it.knowledge.isBlank()) it.copy(knowledge = joinList(sug.knowledge)) else it }
+            return@withContext
+        }
         val cur = dao.get(id) ?: return@withContext
         val target = sug.subject?.let { subjectByName(it) }
         var fromId: String? = null
@@ -1503,6 +1539,27 @@ class Repo(private val ctx: Context) {
             else -> {}
         }
         Unit
+    }
+
+    /** 详情页「AI 识题」：把还空着的栏用图片补上。返回补上的栏数；失败抛出（界面给一句提示）。 */
+    suspend fun readQuestion(id: String): Int = withContext(Dispatchers.IO) {
+        val q = dao.get(id) ?: return@withContext 0
+        val read = textGroups(q)
+        if (read.isEmpty() || !prefs.aiVision) return@withContext 0
+        val imgs = groupImages(q)
+        if (imgs.isEmpty()) return@withContext 0
+        val sug = analyze(draftText(null, q.text, q.wrongAnswer, q.correctAnswer), imgs, read, AI_READ_TIMEOUT_MS)
+        val t = sug.texts ?: return@withContext 0
+        var n = 0
+        touchIfChanged(id) { cur -> fillBlanks(cur, t).also { f -> n = filledCount(cur, f) } }
+        if (sug.knowledge.isNotEmpty()) touchIfChanged(id) { if (it.knowledge.isBlank()) it.copy(knowledge = joinList(sug.knowledge)) else it }
+        n
+    }
+
+    /** 只有内容真变了才写回（不白白改 updatedAt / 触发同步）。 */
+    private suspend fun touchIfChanged(id: String, f: (Question) -> Question) {
+        val cur = dao.get(id) ?: return
+        if (f(cur) != cur) touch(id, f)
     }
 
     /** 把一道题改到另一门科目。 */
@@ -1606,12 +1663,71 @@ class Repo(private val ctx: Context) {
     companion object {
         /** AI 归类最多等这么久（毫秒）；超时就不归类，保存不受影响。 */
         const val AI_CLASSIFY_TIMEOUT_MS = 8000L
+        /** 读图转文字（连同归类）最多等这么久；在后台，超时就安静放弃。 */
+        const val AI_READ_TIMEOUT_MS = 45_000L
+
+        private fun groupKey(g: String) = when (g) { QImage.MINE -> "my_answer"; QImage.ANS -> "answer"; else -> "question" }
+
+        /** 归类（+ 读图）的系统提示。[readGroups] 为要转成文字的图片分组。 */
+        fun analyzeSystem(readGroups: List<String>): String {
+            val base = "你是大学课程助教，负责把错题归到学生自己的科目里。只输出一个 JSON 对象，不要任何其他文字，格式：" +
+                "{\"subject\": \"从给定科目列表中原样选一个最合适的；都不合适就填 null\", " +
+                "\"knowledge_points\": [\"1 到 4 个考查的知识点，每个不超过 12 个字\"], " +
+                "\"new_subject_suggestion\": \"只有列表里没有合适科目时才填一个简短的新科目名（如 复变函数），否则省略\""
+            if (readGroups.isEmpty()) return "$base}"
+            val keys = readGroups.joinToString(", ") { g -> "\"${groupKey(g)}\": \"${QImage.label(g)}图里的全部文字\"" }
+            return "$base, \"texts\": {$keys}}\n" +
+                "texts 的要求：只按对应分组的图片逐字转写（题干图→question，我的解法图→my_answer，标准解答图→answer），不要解题、不要补充、不要改正；" +
+                "保留原有分行和小题编号；数学式一律用 LaTeX（行内 \$...\$，独立公式 \$\$...\$\$）；看不清或没有该分组的图就填 null。"
+        }
+
+        /** 这道题有图、但对应文字栏还空着的分组（只有这些需要 AI 读）。 */
+        fun textGroups(q: Question): List<String> = QImage.groups.filter { g ->
+            q.imageList.any { it.group == g } && when (g) { QImage.MINE -> q.wrongAnswer.isBlank(); QImage.ANS -> q.correctAnswer.isBlank(); else -> q.text.isBlank() }
+        }
+        fun needsTexts(q: Question): Boolean = textGroups(q).isNotEmpty()
+
+        /** 把 AI 读出的文字填进空栏：只填空着、且有对应分组图片的栏，用户已填的一个字都不动。 */
+        fun fillBlanks(q: Question, t: AiTexts): Question {
+            val groups = textGroups(q)
+            fun pick(g: String, v: String?) = v?.trim()?.takeIf { g in groups && it.isNotEmpty() }
+            return q.copy(
+                text = pick(QImage.Q, t.question) ?: q.text,
+                wrongAnswer = pick(QImage.MINE, t.mine) ?: q.wrongAnswer,
+                correctAnswer = pick(QImage.ANS, t.answer) ?: q.correctAnswer,
+            )
+        }
+
+        fun filledCount(before: Question, after: Question): Int =
+            listOf(before.text to after.text, before.wrongAnswer to after.wrongAnswer, before.correctAnswer to after.correctAnswer).count { (a, b) -> a != b }
+
+        private val LATEX_NT = setOf("neq", "nabla", "nu", "ne", "not", "ni", "nleq", "ngeq", "nmid", "times", "theta", "tan", "tanh", "text", "textbf", "textrm", "to", "tau", "top", "tfrac", "tilde", "triangle", "therefore", "tt")
+
+        /**
+         * 模型常把 LaTeX 的反斜杠直接写进 JSON 字符串（\frac 会被当成换页符、\alpha 直接报错）。
+         * 没转义的「\ + 字母命令」补成 \\；\n、\t 开头的只在是常见 LaTeX 命令时才补（否则当作真的换行/制表）。
+         */
+        fun fixLatexEscapes(s: String): String = Regex("""(?<!\\)((?:\\\\)*)\\([a-zA-Z]+)""").replace(s) { m ->
+            val pre = m.groupValues[1]; val word = m.groupValues[2]
+            val keep = word.length < 2 && word[0] in "bfnrtu" || (word[0] == 'n' || word[0] == 't') && LATEX_NT.none { word.startsWith(it) } ||
+                word[0] == 'u' && word.length >= 5 && word.substring(1, 5).all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+            if (keep) m.value else pre + "\\\\" + word
+        }
+
+        /** 解析 texts 对象；没有、或全是空/null 时返回 null。 */
+        fun parseTexts(o: JSONObject): AiTexts? {
+            val t = o.optJSONObject("texts") ?: return null
+            fun s(vararg k: String): String? = k.firstNotNullOfOrNull { key ->
+                if (!t.has(key) || t.isNull(key)) null else t.optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
+            }
+            return AiTexts(s("question", "stem"), s("my_answer", "mine", "wrong_answer"), s("answer", "correct_answer")).takeIf { !it.isEmpty }
+        }
 
         /** 解析 AI 归类 JSON；subject 必须在 [names] 里（宽松匹配），否则当作新科目建议。 */
         fun parseSuggestion(out: String, names: List<String>): AiSuggestion {
             val a = out.indexOf('{'); val b = out.lastIndexOf('}')
             require(a >= 0 && b > a) { "AI 没有返回 JSON" }
-            val o = JSONObject(out.substring(a, b + 1))
+            val o = JSONObject(fixLatexEscapes(out.substring(a, b + 1)))
             fun str(k: String) = if (o.isNull(k)) null else o.optString(k).trim().takeIf { it.isNotEmpty() && it != "null" }
             val raw = str("subject")
             val match = raw?.let { r -> names.firstOrNull { it == Subjects.norm(r) } ?: names.firstOrNull { it.equals(r, true) }
@@ -1621,7 +1737,7 @@ class Repo(private val ctx: Context) {
             var newSub = str("new_subject_suggestion")?.let { Subjects.norm(it).take(20) }
             if (match == null && newSub == null && raw != null) newSub = Subjects.norm(raw).take(20)
             if (newSub != null && names.any { it == newSub }) newSub = null
-            return AiSuggestion(match, kps, newSub)
+            return AiSuggestion(match, kps, newSub, parseTexts(o))
         }
 
         const val CHAT_EXPLAIN = "explain"; const val CHAT_SIMILAR = "similar"; const val CHAT_REPHRASE = "rephrase"; const val CHAT_GOTIT = "gotit"

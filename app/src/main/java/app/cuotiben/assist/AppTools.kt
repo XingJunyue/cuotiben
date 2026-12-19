@@ -125,7 +125,7 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
             // —— 考试 ——
             .put(fn("save_exam", "新建或修改一场考试（倒计时和考前冲刺按它排）。给 id 或已有考试的名字就是修改。",
                 JSONObject().put("id", p("string", "要修改的考试 id（list_exams 里有）")).put("name", p("string", "考试名"))
-                    .put("date", p("string", "考试日期 yyyy-MM-dd")).put("subjects", arr("考试范围（科目名）；空 = 全部科目"))))
+                    .put("date", p("string", "考试日期 yyyy-MM-dd")).put("subjects", arr("考试范围（科目名，至少一科；新建考试必填）"))))
             .put(fn("delete_exam", "删除一场考试（会先确认）。", JSONObject().put("id", p("string", "考试 id")).put("name", p("string", "考试名"))))
             // —— 科目 ——
             .put(fn("add_subject", "新建一门科目。", JSONObject().put("name", p("string", "科目名")), listOf("name")))
@@ -347,11 +347,14 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
         val o = JSONObject().put("due_now", due.size).put("due_today", today.dueToday).put("reviewed_today", today.reviewedToday)
             .put("questions", JSONArray(due.take(lim).map { brief(it, t) }))
         if (plan != null) o.put("exam_plan", JSONObject().put("exam", plan.exam.name).put("days_left", plan.daysLeft).put("today_target", plan.target).put("done", plan.done).put("queue", plan.queue.size))
+        val per = Analysis.examPlans(repo.exams, active, repo.dao.allLogs(), t)
+        if (per.isNotEmpty()) o.put("exams", JSONArray(per.map { p -> JSONObject().put("exam", p.exam.name).put("subjects", JSONArray(p.exam.subjects))
+            .put("days_left", p.daysLeft).put("questions_in_scope", p.pool).put("today_target", p.target).put("done", p.done).put("left_before_exam", p.unseen) }))
         return ToolOutcome(ok(o))
     }
 
     private fun examJson(e: Exam, t: Long) = JSONObject().put("id", e.id).put("name", e.name).put("date", day(e.date))
-        .put("days_left", Analysis.daysLeft(e, t)).put("subjects", if (e.subjects.isEmpty()) JSONArray(listOf("全部科目")) else JSONArray(e.subjects))
+        .put("days_left", Analysis.daysLeft(e, t)).put("subjects", JSONArray(e.subjects)).put("subjects_missing", e.subjects.isEmpty())
 
     private fun listExams(a: JSONObject): ToolOutcome {
         val t = now()
@@ -542,9 +545,10 @@ class AppTools(private val repo: Repo, private val host: AgentHost, private val 
         val date = parseDay(dateStr)
         if (dateStr != null && date == null) return ToolOutcome(err("日期格式要 yyyy-MM-dd"))
         val subjNames = strList(a, "subjects")?.map { n -> findSubject(repo.subjects, n)?.name ?: Subjects.norm(n) }?.filter { it.isNotEmpty() }
-        val e = if (old != null) old.copy(name = str(a, "name")?.takeIf { it.isNotEmpty() } ?: old.name, date = date?.let { Analysis.startOfDay(it) } ?: old.date, subjects = subjNames ?: old.subjects)
+        val e = if (old != null) old.copy(name = str(a, "name")?.takeIf { it.isNotEmpty() } ?: old.name, date = date?.let { Analysis.startOfDay(it) } ?: old.date, subjects = subjNames?.takeIf { it.isNotEmpty() } ?: old.subjects)
         else {
             if (date == null) return ToolOutcome(err("新建考试需要日期 date（yyyy-MM-dd）"))
+            if (subjNames.isNullOrEmpty()) return ToolOutcome(err("新建考试需要 subjects（考哪几科；每场考试只算这些科目的错题）"))
             Exam(UUID.randomUUID().toString(), str(a, "name").orEmpty().ifEmpty { "考试" }, Analysis.startOfDay(date), subjNames.orEmpty(), t)
         }
         repo.saveExam(e)

@@ -26,6 +26,8 @@ val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
 sealed interface ReviewMode {
     data object Due : ReviewMode
     data object Exam : ReviewMode
+    /** 只复习这一场考试（按它的科目）的今日计划。 */
+    data class ExamOf(val id: String) : ReviewMode
     data class Filter(val dim: Dim, val key: String) : ReviewMode
     /** 一本错题本里现在要复习的题（[key] = 书架上的本子，见 [app.cuotiben.data.Shelf]）。 */
     data class Book(val key: String) : ReviewMode
@@ -52,8 +54,8 @@ sealed interface Route {
     data class Channel(val id: String) : Route
 }
 
-/** 「助手」栏拍好还没问的题：[image] 裁好的照片，[text] 识别出的文字（可改），[reading] 正在识字。 */
-data class AssistDraft(val image: android.net.Uri?, val text: String = "", val reading: Boolean = false)
+/** 「助手」栏拍好还没问的题：[image] 裁好的照片，[text] 自己补的题目文字（可不填）。 */
+data class AssistDraft(val image: android.net.Uri?, val text: String = "")
 
 /** 底栏：错题 / 助手 / 复习 / 统计 / 我的。 */
 object Tabs { const val QUESTIONS = 0; const val ASSISTANT = 1; const val REVIEW = 2; const val STATS = 3; const val ME = 4 }

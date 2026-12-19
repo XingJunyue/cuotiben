@@ -86,7 +86,7 @@ class ReminderWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p
         val due = repo.dao.dueCount(Analysis.startOfDay(now) + Fsrs.DAY)
         val plan = Analysis.examPlan(repo.exams, repo.dao.all().filter { !it.archived }, repo.dao.allLogs(), now)
         val text = when {
-            plan != null -> "${plan.exam.name.ifBlank { "考试" }}" + (if (plan.daysLeft == 0) "就在今天" else "还有 ${plan.daysLeft} 天") + "，今天目标 ${plan.target} 题"
+            plan != null && plan.target > 0 -> "${plan.exam.name.ifBlank { "考试" }}" + (if (plan.daysLeft == 0) "就在今天" else "还有 ${plan.daysLeft} 天") + "，今天目标 ${plan.target} 题"
             due > 0 -> "今天有 $due 道错题到期，花几分钟过一遍吧"
             else -> return Result.success()
         }

@@ -34,7 +34,6 @@ import app.cuotiben.data.ChatMsg
 import app.cuotiben.data.FreeChat
 import app.cuotiben.data.Question
 import app.cuotiben.data.Repo
-import app.cuotiben.ocr.Ocr
 import app.cuotiben.ui.*
 import app.cuotiben.ui.components.*
 import app.cuotiben.ui.theme.*
@@ -85,12 +84,8 @@ fun AssistantScreen() {
             onDone = { u, bmp ->
                 cropQueue.clear()
                 nav.thread = null
-                nav.assistDraft = AssistDraft(u, "", reading = Ocr.available)
-                if (Ocr.available) scope.launch {
-                    val text = Ocr.recognize(bmp)
-                    val d = nav.assistDraft
-                    if (d != null && d.image == u) nav.assistDraft = d.copy(text = if (d.text.isBlank()) text.orEmpty() else d.text, reading = false)
-                }
+                // 不再本地识字：照片直接带给助手（能看图的模型自己读），文字可以自己补
+                nav.assistDraft = AssistDraft(u, "")
             },
             onCancel = { cropQueue.removeAt(0) })
     }
@@ -216,12 +211,11 @@ private fun DraftView(d: AssistDraft, onRetake: () -> Unit) {
             }
             Spacer(Modifier.height(Space.s10))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (d.reading) { LoadingDots(); Spacer(Modifier.width(Space.s7)); HText("正在识字", Type.caps, color = c.secondary) }
                 Spacer(Modifier.weight(1f))
                 TextLink("重拍") { onRetake() }
             }
-            LineField("题目文字（自动认出来的，可以改）", d.text, { nav.assistDraft = d.copy(text = it) },
-                placeholder = if (d.reading) "正在识字…" else "没认出文字也没关系，助手会看照片", style = Type.body)
+            LineField("题目文字（可不填）", d.text, { nav.assistDraft = d.copy(text = it) },
+                placeholder = if (repo.prefs.aiVision) "不填也行，助手会看照片" else "可以补一句题目或关键句", style = Type.body)
             if (!repo.prefs.aiVision) HText("这个模型不能看图：只发文字，照片留着存错题用", Type.capsZh, color = c.secondary)
         }
         Column(Modifier.padding(horizontal = Space.margin).padding(bottom = Space.s12)) {

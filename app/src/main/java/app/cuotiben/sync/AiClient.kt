@@ -167,6 +167,17 @@ class AiClient(private val baseUrl: String, private val key: String, private val
     fun stream(system: String, user: String, imageB64: String? = null): Flow<String> =
         streamChat(JSONArray().put(msg("system", system)).put(msg("user", userContent(user, listOfNotNull(imageB64)))))
 
+    /** 同 [complete]，附多张图（按顺序）。 */
+    suspend fun complete(system: String, user: String, imagesB64: List<String>, timeoutMs: Long? = null): String = withContext(Dispatchers.IO) {
+        val client = if (timeoutMs == null) Http.client else Http.client.newBuilder().callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        val b = body(JSONArray().put(msg("system", system)).put(msg("user", userContent(user, imagesB64))), false)
+        client.newCall(req(b)).execute().use { r ->
+            val s = r.body?.string() ?: ""
+            if (!r.isSuccessful) throw HttpError(r.code, s.take(400))
+            JSONObject(s).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+        }
+    }
+
     /** [timeoutMs] 不为空时整次请求（连接 + 上传 + 等回答）最多这么久，超时抛 IOException。 */
     suspend fun complete(system: String, user: String, imageB64: String? = null, timeoutMs: Long? = null): String = withContext(Dispatchers.IO) {
         val client = if (timeoutMs == null) Http.client else Http.client.newBuilder().callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS).build()

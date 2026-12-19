@@ -84,7 +84,7 @@ private fun ShelfView(list: List<Question>, logs: List<ReviewLog>, books: List<S
     val filtering = qf.query.isNotBlank() || qf.sheetCount > 0
     val shown = remember(list, qf, now) { qf.apply(list, now) }
     val today = remember(active, logs) { Analysis.today(active, logs, now) }
-    val plan = remember(active, logs, repo.prefs.examsJson) { Analysis.examPlan(repo.exams, active, logs, now) }
+    val plans = remember(active, logs, repo.prefs.examsJson) { Analysis.examPlans(repo.exams, active, logs, now) }
     val grid = rememberGridMemory("shelf")
     LaunchedEffect(filtering) { if (!filtering) selected.clear() }
 
@@ -104,7 +104,7 @@ private fun ShelfView(list: List<Question>, logs: List<ReviewLog>, books: List<S
                     item(key = "hero", span = { GridItemSpan(6) }) {
                         Column {
                             Spacer(Modifier.height(Space.s10))
-                            if (plan != null) ExamHero(plan) { nav.push(Route.Review(ReviewMode.Exam)) }
+                            if (plans.isNotEmpty()) ExamStack(plans)
                             else if (today.dueNow > 0) DueHero(active.filter { it.due <= now }.minByOrNull { it.due }!!, today) { nav.push(Route.Review(ReviewMode.Due)) }
                             Spacer(Modifier.height(Space.s20))
                             FigureStrip(listOf("${active.size}" to "在学错题", "${today.dueToday}" to "今天要复习", "${today.addedThisWeek}" to "本周新记"))
@@ -367,26 +367,6 @@ fun DueHero(q: Question, t: Analysis.Today, onClick: () -> Unit) {
     }
 }
 
-@Composable
-fun ExamHero(p: Analysis.ExamPlan, onClick: () -> Unit) {
-    val c = LocalHatch.current
-    val subs = p.exam.subjects
-    Box(Modifier.fillMaxWidth().padding(top = Size.ribbonRise)) {
-        Sticker(Modifier.fillMaxWidth().defaultMinSize(minHeight = Size.heroSticker).press(onClick = onClick), pad = Space.s16) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LiveLabel(if (p.upcoming > 1) "考前冲刺 · ${p.upcoming} 场" else "考前冲刺", Modifier.weight(1f))
-                StatusPill(if (p.daysLeft == 0) "今天考试" else "还有 ${p.daysLeft} 天", Glyph.Flag)
-            }
-            Spacer(Modifier.height(Space.s7))
-            HText(p.exam.name.ifBlank { "今日目标 ${p.target} 题" }, Type.screenTitle, maxLines = 1)
-            HText((if (subs.isEmpty()) "全部学科" else subs.joinToString("、")) + " · 还有 ${p.unseen} 题考前没过", Type.aside, color = c.secondary, maxLines = 1)
-            Spacer(Modifier.height(Space.s14))
-            ThinBar(if (p.target == 0) 1f else p.done / p.target.toFloat(), "今日 ${p.done} / ${p.target} 题")
-        }
-        Ribbon(Modifier.align(Alignment.TopEnd).offset(x = -Size.ribbonInset * 5, y = -Size.ribbonRise))
-    }
-}
-
 /** 空状态：[book] 为 null = 一道题都没有；否则是某本还空着的错题本（拍的题默认记进这本）。 */
 @Composable
 private fun EmptyNotebook(book: String?) {
@@ -395,7 +375,7 @@ private fun EmptyNotebook(book: String?) {
     Column(Modifier.fillMaxSize().padding(horizontal = Space.margin), verticalArrangement = Arrangement.Center) {
         Doodle(if (book == null) Art.Ruler else Subjects.art(book), Modifier.size(Size.doodle * 2).align(Alignment.CenterHorizontally), tilt = Size.doodleTilt / 4)
         Spacer(Modifier.height(Space.s26))
-        if (book == null) NoteCard("第一页", "还没有错题。拍下今天做错的那道，框住题目，文字会自动认出来。")
+        if (book == null) NoteCard("第一页", "还没有错题。拍下今天做错的那道，框住题目就能记下。")
         else NoteCard("这本还空着", "「$book」还没有错题。拍下做错的那道，会直接记进这本。")
         Spacer(Modifier.height(Space.s26))
         PrimaryButton("拍第一道错题") { nav.push(Route.Edit(null, camera = true, subject = subject)) }

@@ -75,6 +75,7 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
     var asking by remember { mutableStateOf(false) }
     var askStatus by remember { mutableStateOf("") }
     var tagBusy by remember { mutableStateOf(false) }
+    var readBusy by remember { mutableStateOf(false) }
     val now = System.currentTimeMillis()
     val eod = Analysis.startOfDay(now) + Fsrs.DAY
 
@@ -198,6 +199,19 @@ private fun DetailBody(q: Question, openChat: Boolean, autoAsk: Boolean = false)
                         PhotoTile(p, Modifier.fillMaxWidth().heightIn(max = Size.photoMax), ContentScale.FillWidth) { viewer = idx }
                     } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s10)) {
                         group.forEach { (idx, p) -> PhotoTile(p, Modifier.size(Size.detailPlateW, Size.detailPlateH)) { viewer = idx } }
+                    }
+                }
+            }
+            // 0.5.1：有图、文字栏还空着、模型能看图 → 一个小入口让 AI 读图补上（只补空栏）
+            if (repo.prefs.aiConfigured && repo.prefs.aiVision && app.cuotiben.data.Repo.needsTexts(q)) {
+                Spacer(Modifier.height(Space.s10))
+                if (readBusy) LoadingDots(Modifier.padding(vertical = Space.s10))
+                else TextLink("AI 识题") {
+                    readBusy = true
+                    scope.launch {
+                        val r = runCatching { repo.readQuestion(q.id) }
+                        readBusy = false
+                        nav.say(r.fold({ if (it > 0) "已把图上的文字补进 $it 栏，可以改" else "没读出文字" }, { (it as? HttpError)?.friendly() ?: "识题失败" }))
                     }
                 }
             }

@@ -170,7 +170,7 @@ class MainActivity : ComponentActivity() {
                 repo.prefs.signedIn = res.accessToken != null
                 GoogleAuth.emailOf(res)?.let { repo.prefs.account = it }
                 if (repo.prefs.signedIn) { repo.prefs.syncError = ""; repo.onDriveSignedIn(); nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) } }
-            }.onFailure { repo.pendingDriveSwitch = null; repo.prefs.syncError = authError(it) }
+            }.onFailure { repo.pendingDriveSwitch = null; val m = authError(it); repo.prefs.syncError = m; nav.say(m) }
         }
         val nbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r: ActivityResult ->
             runCatching {
@@ -203,6 +203,9 @@ class MainActivity : ComponentActivity() {
         }
         nav.signIn = {
             lifecycleScope.launch {
+                nav.say("正在打开 Google 登录…")
+                // 先丢掉可能已失效的缓存 token，避免「已登录」却一直同步失败
+                runCatching { repo.driveToken()?.let { GoogleAuth.invalidate(this@MainActivity, it) } }
                 runCatching { GoogleAuth.authorize(this@MainActivity, GoogleAuth.DRIVE, repo.prefs.account) }
                     .recoverCatching { if (repo.prefs.account.isBlank()) throw it else GoogleAuth.authorize(this@MainActivity, GoogleAuth.DRIVE, null) }
                     .onSuccess { res ->
@@ -212,7 +215,7 @@ class MainActivity : ComponentActivity() {
                             repo.prefs.syncError = ""; repo.onDriveSignedIn(); nav.say("已登录，正在同步"); repo.requestSync(); runCatching { app.cuotiben.data.Repo.scheduleHourlySync(this@MainActivity) }
                         }
                     }
-                    .onFailure { repo.pendingDriveSwitch = null; repo.prefs.syncError = authError(it) }
+                    .onFailure { repo.pendingDriveSwitch = null; val m = authError(it); repo.prefs.syncError = m; nav.say(m) }
             }
         }
         nav.signOut = {

@@ -55,7 +55,7 @@ fun ColumnScope.SyncSettings() {
             if (p.syncing) LoadingDots() else RoundKey(Glyph.Sync, "立即同步", label = "立即同步") { repo.requestSync(); nav.say("开始同步") }
         }
     } else HText("选一个地方存错题，换手机、重装都不丢；每小时自动同步，改了题也会马上传。", Type.aside, color = c.secondary)
-    if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); ErrorLine(p.syncError) { repo.requestSync() } }
+    if (p.syncError.isNotEmpty()) { Spacer(Modifier.height(Space.s10)); SyncErrorLine(p.syncError) }
     if (p.migrateFrom.isNotEmpty() && p.syncError.isNotEmpty()) TextLink("不搬了，只用这台手机上的数据", Modifier.align(Alignment.Start)) { repo.skipMigration(); nav.say("好的，只传这台手机上的数据") }
 
     SectionHead("同步到哪里", "一次用一个")
@@ -164,7 +164,7 @@ private fun ColumnScope.DriveSettings() {
             repo.switchBackend(Backends.GDRIVE, migrate && canMigrate(p, Backends.GDRIVE)); nav.pop(); nav.say("已改用 Google Drive，正在同步")
         }
     } else {
-        if (p.syncError.isNotEmpty() && current) { ErrorLine(p.syncError); Spacer(Modifier.height(Space.s10)) }
+        if (p.syncError.isNotEmpty() && current) { SyncErrorLine(p.syncError); Spacer(Modifier.height(Space.s10)) }
         if (!otherAccount) TextLink(if (p.account.isBlank()) "指定要用的账号" else "用的是 ${p.account}，换一个", Modifier.align(Alignment.Start)) { otherAccount = true }
         else {
             LineField("Google 账号", p.account, { p.account = it.trim() }, singleLine = true, keyboard = KeyboardType.Email)
@@ -211,7 +211,7 @@ private fun ColumnScope.WebDavSettings() {
     Spacer(Modifier.height(Space.s10))
     result?.let { LiveLabel(it) }
     err?.let { ErrorLine(it) }
-    if (current && p.syncError.isNotEmpty() && err == null) ErrorLine(p.syncError) { repo.requestSync() }
+    if (current && p.syncError.isNotEmpty() && err == null) SyncErrorLine(p.syncError)
     Spacer(Modifier.height(Space.s14))
     val filled = p.davUrl.startsWith("http") && p.davUser.isNotBlank() && pass.isNotEmpty()
     val label = when {
@@ -255,7 +255,7 @@ private fun ColumnScope.BaiduSettings() {
             LiveLabel("已授权 · $days 天后需要重新授权")
             Spacer(Modifier.height(Space.s10))
             if (!current) SwitchOption(Backends.BAIDU, migrate) { migrate = it }
-            if (current && p.syncError.isNotEmpty()) ErrorLine(p.syncError) { repo.requestSync() }
+            if (current && p.syncError.isNotEmpty()) SyncErrorLine(p.syncError)
             Spacer(Modifier.height(Space.s14))
             if (!current) PrimaryButton("改用百度网盘同步") { repo.switchBackend(Backends.BAIDU, migrate && canMigrate(p, Backends.BAIDU)); nav.pop(); nav.say("已改用百度网盘，正在同步") }
             else PrimaryButton("重新授权") { auth = true }
@@ -306,4 +306,13 @@ fun BaiduAuthDialog(onDone: (String, Long) -> Unit, onDismiss: () -> Unit) {
             )
         }
     }
+}
+
+
+/** 同步出错：需要登录 Google 时按钮直接拉起登录（后台拿不到授权界面，只重试是没用的）。 */
+@Composable
+internal fun SyncErrorLine(text: String) {
+    val repo = LocalRepo.current; val nav = LocalNav.current
+    if (text.contains("登录 Google") || text.startsWith("授权")) ErrorLine(text, actionLabel = "重新登录") { nav.signIn() }
+    else ErrorLine(text) { repo.requestSync(); nav.say("开始同步") }
 }

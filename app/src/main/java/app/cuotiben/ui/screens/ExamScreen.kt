@@ -17,7 +17,7 @@ import app.cuotiben.ui.theme.*
 import java.util.Calendar
 import java.util.UUID
 
-/** 考前模式：考试列表 + 添加。每日配额按各场合并，越近的考试越先排；过期的考试自动收起。 */
+/** 考前模式：考试列表 + 添加。每场只算自己选的科目；每日配额按各场合并，越近的考试越先排；过期的考试自动收起。 */
 @Composable
 fun ExamScreen() {
     val repo = LocalRepo.current; val nav = LocalNav.current; val c = LocalHatch.current
@@ -43,7 +43,7 @@ fun ExamScreen() {
             }
             SectionHead("考试", if (upcoming.isEmpty()) null else "${upcoming.size} 场")
             if (upcoming.isEmpty()) HText("还没有要考的试。", Type.aside, color = c.secondary)
-            upcoming.forEach { e -> ExamRow(e, all.count { q -> e.subjects.isEmpty() || q.subject in e.subjects }, now) { editing = e } }
+            upcoming.forEach { e -> ExamRow(e, Analysis.examPool(e, all).size, now) { editing = e } }
             if (past.isNotEmpty()) {
                 Spacer(Modifier.height(Space.s10))
                 TextLink(if (showPast) "收起已结束的考试" else "已结束 ${past.size} 场", Modifier.align(Alignment.Start), color = c.secondary) { showPast = !showPast }
@@ -52,7 +52,8 @@ fun ExamScreen() {
             Spacer(Modifier.height(Space.s20))
         }
         Column(Modifier.padding(horizontal = Space.margin).navigationBarsPadding().padding(bottom = Space.s12)) {
-            PrimaryButton("添加考试") { editing = Exam("", "", 0L, emptyList(), 0L) }
+            // 默认带上当前科目（上次记题用的那门），用户可以改
+            PrimaryButton("添加考试") { editing = Exam("", "", 0L, listOfNotNull(repo.defaultSubject()?.name), 0L) }
         }
     }
     val e = editing
@@ -67,7 +68,7 @@ private fun ExamRow(e: Exam, pool: Int?, now: Long, onClick: () -> Unit) {
     val dayText = when { days < 0 -> "已结束"; days == 0 -> "今天"; else -> "还有 $days 天" }
     SettingRow(
         e.name.ifBlank { "考试" },
-        "${shortDate(e.date)} · $dayText · " + (if (e.subjects.isEmpty()) "全部学科" else e.subjects.joinToString("、")) + (pool?.let { " · $it 题" } ?: ""),
+        "${shortDate(e.date)} · $dayText · " + (if (e.subjects.isEmpty()) "还没选科目" else e.subjects.joinToString("、")) + (pool?.let { " · $it 题" } ?: ""),
         onClick,
     )
     Hairline()
@@ -85,7 +86,7 @@ private fun ExamSheet(e: Exam?, onDismiss: () -> Unit) {
     val subs = remember(e) { mutableStateListOf<String>().apply { addAll(e?.subjects ?: emptyList()) } }
     val subjects = (repo.subjects.map { it.name } + all.map { it.subject }).distinct()
     val today = Analysis.startOfDay(System.currentTimeMillis())
-    val valid = date > 0 && (date >= today || !isNew)
+    val valid = date > 0 && (date >= today || !isNew) && subs.isNotEmpty()
     BottomSheet(e != null, onDismiss, if (isNew) "添加考试" else "编辑考试") {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = Space.margin)) {
             LineField("考试名称", name, { name = it }, placeholder = "高数期末", singleLine = true)
@@ -95,12 +96,13 @@ private fun ExamSheet(e: Exam?, onDismiss: () -> Unit) {
                     cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).apply { datePicker.minDate = today }.show()
             }
             Hairline()
-            SectionHead("考哪些学科", if (subs.isEmpty()) "全部" else "${subs.size} 科")
+            SectionHead("考哪些学科", if (subs.isEmpty()) "至少选一科" else "${subs.size} 科")
+            HText("这场考试只算选中科目的错题。", Type.aside, color = c.secondary)
             subjects.forEach { s -> Toggle(s, "${all.count { it.subject == s && !it.archived }} 题", s in subs) { if (it) subs.add(s) else subs.remove(s) } }
             Spacer(Modifier.height(Space.s14))
         }
         Column(Modifier.padding(horizontal = Space.margin).padding(bottom = Space.s12)) {
-            PrimaryButton("保存", enabled = valid) {
+            PrimaryButton(if (subs.isEmpty() && date > 0) "先选考哪几科" else "保存", enabled = valid) {
                 val base = if (isNew) Exam(UUID.randomUUID().toString(), "", 0L, emptyList(), System.currentTimeMillis()) else e!!
                 repo.saveExam(base.copy(name = name.trim(), date = date, subjects = subs.toList()))
                 nav.say(if (isNew) "已添加，今天的目标在「复习」里" else "已保存")

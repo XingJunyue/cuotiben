@@ -387,10 +387,10 @@ fun NoteCard(label: String, text: String, modifier: Modifier = Modifier, pencil:
 }
 
 @Composable
-fun ErrorLine(text: String, modifier: Modifier = Modifier, retry: (() -> Unit)? = null) {
+fun ErrorLine(text: String, modifier: Modifier = Modifier, actionLabel: String = "重试", retry: (() -> Unit)? = null) {
     val c = LocalHatch.current
     Row(modifier.fillMaxWidth().border(Size.stroke, c.error, Radius.note).padding(Space.s12), verticalAlignment = Alignment.CenterVertically) {
         HText(text, Type.aside, color = c.error, modifier = Modifier.weight(1f))
-        if (retry != null) TextLink("重试", color = c.error, onClick = retry)
+        if (retry != null) TextLink(actionLabel, color = c.error, onClick = retry)
     }
 }

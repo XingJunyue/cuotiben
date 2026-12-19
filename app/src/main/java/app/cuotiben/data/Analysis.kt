@@ -64,8 +64,9 @@ object Analysis {
     }
 
     data class ExamPlan(
-        /** 最近的一场（首页/小组件显示它）。 */
+        /** 这场考试（合并计划里是最近的一场）。 */
         val exam: Exam, val daysLeft: Int, val target: Int, val done: Int, val queue: List<Question>,
+        /** 考前还没过的题（不含今天已过的），和今日配额同一个口径。 */
         val unseen: Int, val pool: Int, val passed: Boolean = false,
         /** 还没考的场数。 */
         val upcoming: Int = 1,
@@ -76,37 +77,55 @@ object Analysis {
 
     fun upcomingExams(exams: List<Exam>, now: Long): List<Exam> = exams.filter { daysLeft(it, now) >= 0 }.sortedBy { it.date }
 
+    /** 这场考试的范围：只算它选的科目（没选科目 = 没有题，界面会让用户去选）。 */
+    fun examPool(e: Exam, qs: List<Question>): List<Question> = if (e.subjects.isEmpty()) emptyList() else qs.filter { it.subject in e.subjects }
+
     /**
-     * 考前模式（多场考试合并）：每场考试前，范围内每道题至少过一遍。每场的新题配额 = ⌈考前还没复习过的题 ÷ 剩余天数⌉，
-     * 弱点分高的先来；再加上已到期的题。越近的考试排越前，同一道题只排一次。[qs] 应为未归档的题。
+     * 单场考试的今日计划（只看这场的科目）：考前范围内每道题至少过一遍，新题配额 = ⌈考前还没复习过的题 ÷ 剩余天数⌉，
+     * 弱点分高的先来；再加上本场范围内已到期的题。[qs] 应为未归档的题。
      */
-    fun examPlan(exams: List<Exam>, qs: List<Question>, logs: List<ReviewLog>, now: Long): ExamPlan? {
-        val upcoming = upcomingExams(exams, now)
-        if (upcoming.isEmpty()) return null
+    fun planFor(e: Exam, qs: List<Question>, logs: List<ReviewLog>, now: Long, upcoming: Int = 1): ExamPlan {
         val sod = startOfDay(now)
+        val pool = examPool(e, qs)
+        val ids = pool.map { it.id }.toHashSet()
         val byQ = logs.groupBy { it.questionId }
         val w = { q: Question -> weakness(q, byQ[q.id] ?: emptyList()) }
-        val doneToday = logs.filter { it.at >= sod }.map { it.questionId }.toHashSet()
+        val doneToday = logs.filter { it.at >= sod && it.questionId in ids }.map { it.questionId }.toHashSet()
+        val days = daysLeft(e, now).coerceAtLeast(1)
+        val seenBefore = logs.filter { it.at >= e.start && it.at < sod && it.questionId in ids }.map { it.questionId }.toHashSet()
+        val unseenBefore = pool.filter { it.id !in seenBefore }
+        val quota = ceil(unseenBefore.size / days.toDouble()).toInt()
+        val doneNew = unseenBefore.count { it.id in doneToday }
         val queue = LinkedHashMap<String, Question>()
+        // 先本场到期的题，再本场今天的新题配额
+        pool.filter { it.due <= now && it.id !in doneToday }.sortedByDescending(w).forEach { queue.putIfAbsent(it.id, it) }
+        unseenBefore.filter { it.id !in doneToday && it.id !in queue }.sortedByDescending(w)
+            .take((quota - doneNew).coerceAtLeast(0)).forEach { queue.putIfAbsent(it.id, it) }
+        val left = unseenBefore.count { it.id !in doneToday }
+        return ExamPlan(e, daysLeft(e, now), doneToday.size + queue.size, doneToday.size, queue.values.toList(), left, pool.size, false, upcoming)
+    }
+
+    /** 每场还没考的考试各一份计划（越近越前），首页堆叠卡片一张一场。 */
+    fun examPlans(exams: List<Exam>, qs: List<Question>, logs: List<ReviewLog>, now: Long): List<ExamPlan> {
+        val up = upcomingExams(exams, now)
+        return up.map { planFor(it, qs, logs, now, up.size) }
+    }
+
+    /**
+     * 考前模式（多场合并，给「开始今天的冲刺」/提醒用）：每场只按自己的科目排，越近的考试排越前，同一道题只排一次。
+     * [exam] / [ExamPlan.daysLeft] 是最近的一场。
+     */
+    fun examPlan(exams: List<Exam>, qs: List<Question>, logs: List<ReviewLog>, now: Long): ExamPlan? {
+        val plans = examPlans(exams, qs, logs, now)
+        if (plans.isEmpty()) return null
+        val queue = LinkedHashMap<String, Question>()
+        plans.forEach { p -> p.queue.forEach { queue.putIfAbsent(it.id, it) } }
         val union = HashMap<String, Question>()
-        val unseenAll = HashSet<String>()
-        for (e in upcoming) {
-            val pool = qs.filter { e.subjects.isEmpty() || it.subject in e.subjects }
-            pool.forEach { union[it.id] = it }
-            val days = daysLeft(e, now).coerceAtLeast(1)
-            val ids = pool.map { it.id }.toHashSet()
-            val seenBefore = logs.filter { it.at >= e.start && it.at < sod && it.questionId in ids }.map { it.questionId }.toHashSet()
-            val unseenBefore = pool.filter { it.id !in seenBefore }
-            unseenBefore.filter { it.id !in doneToday }.forEach { unseenAll += it.id }
-            val quota = ceil(unseenBefore.size / days.toDouble()).toInt()
-            val doneNew = unseenBefore.count { it.id in doneToday }
-            // 先这一场到期的题，再这一场今天的新题配额
-            pool.filter { it.due <= now }.sortedByDescending(w).forEach { queue.putIfAbsent(it.id, it) }
-            unseenBefore.filter { it.id !in doneToday && it.id !in queue }.sortedByDescending(w)
-                .take((quota - doneNew).coerceAtLeast(0)).forEach { queue.putIfAbsent(it.id, it) }
-        }
-        val done = doneToday.count { it in union }
-        val first = upcoming.first()
-        return ExamPlan(first, daysLeft(first, now), done + queue.size, done, queue.values.toList(), unseenAll.size, union.size, false, upcoming.size)
+        plans.forEach { p -> examPool(p.exam, qs).forEach { union[it.id] = it } }
+        val sod = startOfDay(now)
+        val done = logs.filter { it.at >= sod && it.questionId in union }.map { it.questionId }.toHashSet().size
+        val unseen = plans.sumOf { it.unseen } // 近似：多场共享题时可能重复计
+        val first = plans.first()
+        return ExamPlan(first.exam, first.daysLeft, done + queue.size, done, queue.values.toList(), unseen, union.size, false, plans.size)
     }
 }
