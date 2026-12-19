@@ -12,6 +12,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cuotiben.data.Analysis
+import app.cuotiben.data.Backends
 import app.cuotiben.data.Draft
 import app.cuotiben.data.Exam
 import app.cuotiben.data.QImage
@@ -198,7 +199,7 @@ class LaunchSmokeTest {
         // 0.5.0：同步页（选后端 + 文件备份打样）、各后端设置页、讲题助手渠道列表与渠道编辑
         push(Route.Settings("sync"))
         waitText("同步到哪里", "同步页：选后端"); waitText("坚果云", "WebDAV 后端"); waitText("文件备份", "文件备份卡片"); waitText("即将推出", "文件备份打样")
-        if (!app.cuotiben.data.Backends.baiduAvailable) waitText("即将支持", "没有 AppKey 时百度网盘显示即将支持")
+        if (!Backends.baiduAvailable) waitText("即将支持", "没有 AppKey 时百度网盘显示即将支持")
         pop()
         push(Route.Settings("sync-webdav")); waitText("应用密码", "WebDAV 设置页"); waitText("先填好账号和应用密码", "WebDAV 主按钮"); pop()
         push(Route.Settings("sync-gdrive")); waitText("登录 Google 账号", "Drive 设置页"); pop()

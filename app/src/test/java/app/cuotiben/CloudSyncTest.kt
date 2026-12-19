@@ -8,6 +8,7 @@ import app.cuotiben.data.Backends
 import app.cuotiben.data.Draft
 import app.cuotiben.data.QImage
 import app.cuotiben.sync.BaiduPanFolder
+import app.cuotiben.sync.CloudError
 import app.cuotiben.sync.CloudStore
 import app.cuotiben.sync.FolderStore
 import app.cuotiben.sync.VersionedStore
@@ -33,7 +34,7 @@ class CloudSyncTest {
     class MemFolder : FolderStore {
         val files = LinkedHashMap<String, ByteArray>()
         override fun names() = files.keys.toList()
-        override fun get(name: String) = files[name] ?: throw app.cuotiben.sync.CloudError("网盘里找不到这个文件")
+        override fun get(name: String) = files[name] ?: throw CloudError("网盘里找不到这个文件")
         override fun putFile(name: String, data: ByteArray, mime: String) { files[name] = data }
         override fun remove(name: String) { files.remove(name) }
     }
