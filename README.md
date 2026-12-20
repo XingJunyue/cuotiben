@@ -47,15 +47,17 @@
 - **讲题助手渠道**：顶上「N 个渠道 · M 个模型可用」；「新对话默认」（沿用上次 / 固定默认 + 当前模型）；渠道列表（首字母圆标、OpenAI 兼容 · N 个模型、绿/灰状态点）；渠道编辑页：名称、Base URL（DeepSeek、通义千问、Kimi、智谱、硅基流动、火山方舟、OpenRouter 预设）、API Key（加密、可显示）、获取模型列表（/models）、勾选模型 / 手动添加、能看图 / 能调用工具（测试连接时自动探测，可手动改）、测试连接（延迟或出错原因）。0.4.0 的单一配置自动迁成一个渠道。助手页在有多个模型时可以换模型。
 - **新图标**：自适应图标（前景矢量 + 纯色背景 + 单色主题图标），商店图标 `store/icon-512.png`（源文件 `store/icon-a.svg`）。
 
-## Google Cloud 配置（已完成）
+## Google Cloud 配置
 
 - GCP 项目：`cuotiben-518008`（项目号 `536250600386`），归属 422537976xingjunyue@gmail.com。应用默认把它作为 `x-goog-user-project` 请求头（「我的 → 笔记本」里可改）。
 - Android OAuth 客户端：`536250600386-u684roq7c1ob57p38ec22n6l56so5u6d.apps.googleusercontent.com`
   - 包名：`app.cuotiben`
-  - SHA-1：`3F:35:B0:E9:F6:45:16:78:BA:7E:E8:03:60:99:D3:59:7B:A2:AE:98`（仓库 `signing/debug.keystore`，所有 CI 包都用它签名）
+  - SHA-1：`B2:16:FF:E8:F9:8F:40:30:4E:3E:19:D5:87:C9:97:01:79:66:A6:1F`（正式签名证书，2026-12-20 仓库公开后由仓库内 debug 签名切换；keystore 不放仓库，CI 从 GitHub Secrets `RELEASE_KEYSTORE_BASE64` 等四个 secret 解码签名，本地无环境变量时回退默认 debug 签名。旧 debug 签名已作废，旧版用户需卸载重装一次）
+  - 待办：把上面新 SHA-1 注册到 GCP 的 Android OAuth 客户端（换签名后旧 SHA-1 不再匹配，未注册前 Google 登录会失败）
   - 用的是 Identity `AuthorizationClient`，靠包名 + SHA-1 匹配客户端，代码里不需要写客户端 ID。
 - 需启用 **Google Drive API**；如需笔记本，再启用 **Gemini Notebook API**（预览版，仅个人账号）。
-- OAuth 同意屏幕：外部 / 测试模式，测试用户含 422537976xingjunyue@gmail.com（应用默认账号；要用其他账号也一并加入）；scope
+- 应用不预填默认 Google 账号，下载安装后登录时自己选账号。
+- OAuth 同意屏幕：外部 / 测试模式（待办：发布同意屏幕或把使用者加为测试用户，否则别人登录 Google 会被拦）；测试用户含 422537976xingjunyue@gmail.com；scope
   `https://www.googleapis.com/auth/drive.appdata` 与 `https://www.googleapis.com/auth/notebook`。
 - 笔记本网页地址模板默认 `https://notebook.google.com/notebook/{id}`（`{id}` = API 名 `notebooks/` 后面的 UUID；notebooklm.google.com 已 301 到这里），设置里可改。
 

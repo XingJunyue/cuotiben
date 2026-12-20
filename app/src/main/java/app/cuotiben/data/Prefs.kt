@@ -14,12 +14,14 @@ class Prefs(ctx: Context) {
     private val secure: SharedPreferences = openSecure(ctx)
 
     companion object {
-        const val DEFAULT_ACCOUNT = "422537976xingjunyue@gmail.com"
+        // 默认不预填任何账号：别人下载安装后登录时自己选 Google 账号
+        const val DEFAULT_ACCOUNT = ""
         /** OAuth 所在 GCP 项目（项目号 536250600386），作为 x-goog-user-project 默认值 */
         const val DEFAULT_GCP_PROJECT = "cuotiben-518008"
         const val DEFAULT_NB_URL = "https://notebook.google.com/notebook/{id}"
         private const val OLD_NB_URL = "https://notebooklm.google.com/notebook/{id}"
         private const val OLD_DEFAULT_ACCOUNT = "orlando422537976@gmail.com"
+        private const val OLD_DEFAULT_ACCOUNT_2 = "422537976xingjunyue@gmail.com"
 
         private fun tryOpen(ctx: Context): SharedPreferences {
             val key = MasterKey.Builder(ctx).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
@@ -279,8 +281,8 @@ class Prefs(ctx: Context) {
             }
             _examsMigrated.set(true)
         }
-        // 旧版本的默认账号：未登录时迁移到新默认账号（已登录的不动）
-        if (account == OLD_DEFAULT_ACCOUNT && !signedIn) account = DEFAULT_ACCOUNT
+        // 旧版本写死的默认账号：未登录时清空，登录时自己选（已登录的不动）
+        if (!signedIn && (account == OLD_DEFAULT_ACCOUNT || account == OLD_DEFAULT_ACCOUNT_2)) account = ""
         // notebooklm.google.com 已 301 到 notebook.google.com
         if (notebookUrlTemplate == OLD_NB_URL) notebookUrlTemplate = DEFAULT_NB_URL
         runCatching { migrateAi() }

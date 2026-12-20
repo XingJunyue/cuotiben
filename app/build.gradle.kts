@@ -27,22 +27,33 @@ android {
         buildConfigField("String", "BAIDU_APP_KEY", "\"" + prop("baiduAppKey", "BAIDU_APP_KEY") + "\"")
         buildConfigField("String", "BAIDU_APP_DIR", "\"" + prop("baiduAppDir", "BAIDU_APP_DIR").ifBlank { "错题本" } + "\"")
     }
-    // v1：固定的调试签名（仓库内 signing/debug.keystore，非机密），保证每次 CI 包签名一致、
-    // 可覆盖安装，并且 Google OAuth 客户端的 SHA-1 不会变。
+    // 正式签名（2026-12-20 起，仓库公开后切换）：keystore 不放仓库，CI 从 GitHub Secrets
+    // 解码后经环境变量传入（RELEASE_STORE_FILE / RELEASE_STORE_PASSWORD /
+    // RELEASE_KEY_ALIAS / RELEASE_KEY_PASSWORD）。环境变量不齐时（本地构建）回退默认
+    // debug 签名；CI 在 secret 缺失时直接失败，不会悄悄用 debug 签名发正式包。
+    // Google OAuth Android 客户端认包名 + 正式签名证书 SHA-1（见 README）。
+    val releaseStore = System.getenv("RELEASE_STORE_FILE")
+    val releaseStorePw = System.getenv("RELEASE_STORE_PASSWORD")
+    val releaseAlias = System.getenv("RELEASE_KEY_ALIAS")
+    val releaseKeyPw = System.getenv("RELEASE_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseStore.isNullOrBlank() && !releaseStorePw.isNullOrBlank() &&
+        !releaseAlias.isNullOrBlank() && !releaseKeyPw.isNullOrBlank()
     signingConfigs {
-        getByName("debug") {
-            storeFile = rootProject.file("signing/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = releaseStorePw
+                keyAlias = releaseAlias
+                keyPassword = releaseKeyPw
+            }
         }
     }
     buildTypes {
         debug { signingConfig = signingConfigs.getByName("debug") }
-        // 正式包同样用仓库内的固定签名（v1 无需用户自己的 keystore），关闭调试、不混淆
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release")
+                else signingConfigs.getByName("debug")
         }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
