@@ -1778,10 +1778,10 @@ class Repo(private val ctx: Context) {
             }
             free.put(o)
         }
-        // 0.5.4：科目和考试（含墓碑，导入时按同样的规则合并）
+        // 0.5.4：科目、考试、设置（含墓碑，不含密钥；导入时按同样的规则合并）
         val meta = MetaSync.toJson(prefs.metaDoc())
         JSONObject().put("app", "cuotiben").put("version", Codec.VERSION).put("exportedAt", System.currentTimeMillis())
-            .put("subjects", meta.getJSONArray("subjects")).put("exams", meta.getJSONArray("exams"))
+            .put("subjects", meta.getJSONArray("subjects")).put("exams", meta.getJSONArray("exams")).put("settings", meta.getJSONArray("settings"))
             .put("questions", arr).put("freeChats", free).toString(1).toByteArray()
     }
 
@@ -1792,7 +1792,7 @@ class Repo(private val ctx: Context) {
         val arr = root.getJSONArray("questions")
         var n = 0; var skip = 0
         // 0.5.4：先合并科目和考试（旧备份没有这两项就跳过）
-        val remap = if (root.has("subjects") || root.has("exams")) mergeMeta(MetaSync.fromJson(root)).also { prefs.metaDirty = true } else emptyMap()
+        val remap = if (root.has("subjects") || root.has("exams") || root.has("settings")) mergeMeta(MetaSync.fromJson(root)).also { prefs.metaDirty = true } else emptyMap()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val existing = dao.get(o.getString("id"))
