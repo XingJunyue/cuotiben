@@ -235,7 +235,7 @@ class MetaSyncTest {
         // 换一台全新设备导入：科目（含没题的）和考试都回来，题目对上科目
         val sp = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         sp.edit().clear().commit()
-        repo.db.clearAllTables()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repo.db.clearAllTables() }
         val fresh = Repo(app)
         waitInit(fresh)
         assertTrue(fresh.subjects.isEmpty())
