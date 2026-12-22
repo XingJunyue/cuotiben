@@ -97,6 +97,8 @@ class Repo(private val ctx: Context) {
         // 0.5.3：每科独立题号（升级后第一次启动把旧题按科目、记录时间排成 1、2、3…）
         runCatching { renumber() }.onFailure { android.util.Log.w("Repo", "renumber failed", it) }
         subjectsInitDone = true
+        // 后台线程写的状态：立刻通知界面重组（否则偶尔要等下一次别的重组才弹出课程勾选）
+        runCatching { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
     } }
 
     private fun <T> editSubjects(f: (List<Subject>) -> Pair<List<Subject>, T>): T = prefs.withMetaLock {
