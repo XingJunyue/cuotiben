@@ -66,7 +66,7 @@ class LaunchSmokeTest {
         if (nodes("这学期有哪些课？").isEmpty()) {
             // 诊断：把当前界面树、崩溃记录和状态带进失败信息
             val tree = runCatching { compose.onAllNodes(androidx.compose.ui.test.isRoot(), useUnmergedTree = true).fetchSemanticsNodes().joinToString("\n---\n") { n -> n.config.toString() + " children=" + n.children.size } }.getOrElse { it.toString() }
-            val texts = runCatching { compose.onAllNodes(androidx.compose.ui.test.hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes().take(60).joinToString(" | ") { n -> n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString("") ?: "" } }.getOrElse { it.toString() }
+            val texts = runCatching { compose.onAllNodes(androidx.compose.ui.test.hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes().take(60).joinToString(" | ") { n -> n.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.joinToString("") ?: "" } }.getOrElse { it.toString() }
             val st = "needSetup=${app.repo.subjectsNeedSetup} init=${app.repo.subjectsInitDone} setupDone=${app.repo.prefs.subjectsSetupDone} subjects=${app.repo.subjects.size} crash=${CrashGuard.pending(app)?.take(1500)}"
             var content = ""
             compose.activityRule.scenario.onActivity { a -> content = a.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0)?.javaClass?.name ?: "null" }
