@@ -114,7 +114,7 @@ private fun ChannelRow(ch: AiChannel, onClick: () -> Unit) {
     val ready = ch.ok == true && ch.usableModels.isNotEmpty() && repo.prefs.channelKey(ch.id).isNotEmpty()
     val sub = when {
         !ch.baseUrl.startsWith("http") -> "还没填地址"
-        repo.prefs.channelKey(ch.id).isEmpty() -> "还没填 API Key"
+        repo.prefs.channelKey(ch.id).isEmpty() -> if (repo.prefs.channelFromSync(ch.id)) "这台设备还没填密钥" else "还没填 API Key"
         ch.ok == false -> "连不上：" + ch.error.take(24)
         else -> "OpenAI 兼容 · ${ch.usableModels.size} 个模型"
     }
@@ -172,7 +172,7 @@ fun ChannelScreen(id: String) {
                     Spacer(Modifier.width(Space.s10))
                     TextLink(if (showKey) "隐藏" else "显示") { showKey = !showKey }
                 }
-                HText("密钥加密保存在这台手机上，只发给这个地址。", Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
+                HText(if (keyDraft.isEmpty() && p.channelFromSync(id)) "这台设备还没填密钥。渠道设置已从别的设备同步过来，密钥不同步，在这里填一次。" else "密钥加密保存在这台设备上，不同步，只发给这个地址。", Type.aside.copy(fontSize = Type.smallFigure.fontSize), color = c.secondary)
 
                 // —— 模型 ——
                 SectionHead("模型", if (ch.models.isEmpty()) null else "已选 ${ch.usableModels.size} / ${ch.models.size}")

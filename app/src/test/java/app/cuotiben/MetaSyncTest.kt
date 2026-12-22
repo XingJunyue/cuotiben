@@ -3,7 +3,9 @@ package app.cuotiben
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.cuotiben.data.AiChannel
 import app.cuotiben.data.Backends
+import app.cuotiben.data.SettingRec
 import app.cuotiben.data.Codec
 import app.cuotiben.data.Draft
 import app.cuotiben.data.Exam
@@ -260,5 +262,106 @@ class MetaSyncTest {
         assertNotNull(fresh.subjectById("s-old"))
         assertEquals("s-old", fresh.dao.all().single().subjectId)
         assertEquals(Subjects.norm("高等数学"), fresh.dao.all().single().subject)
+    }
+
+    // ———————— 设置（「全部同步」）————————
+
+    @Test fun settingsMergeAndStamping() {
+        val defaults = mapOf("archiveAfter" to "3", "aiAutoAnswer" to "true")
+        // 从没改过（= 默认）的不建记录，免得新装设备的默认值盖掉别的设备
+        val d0 = MetaSync.stampSettings(MetaDoc(), mapOf("archiveAfter" to "3", "aiAutoAnswer" to "true"), defaults, 10)
+        assertTrue(d0.settings.isEmpty())
+        val d1 = MetaSync.stampSettings(d0, mapOf("archiveAfter" to "5", "aiAutoAnswer" to "true", "ch:a" to "{}"), defaults, 20)
+        assertEquals(setOf("archiveAfter", "ch:a"), d1.settings.map { it.key }.toSet())
+        // 动态项没了 → 墓碑；固定项改回默认也要记（是一次真实修改）
+        val d2 = MetaSync.stampSettings(d1, mapOf("archiveAfter" to "3", "aiAutoAnswer" to "true"), defaults, 30)
+        assertTrue(d2.settings.first { it.key == "ch:a" }.deleted)
+        assertEquals(SettingRec("archiveAfter", "3", 30), d2.settings.first { it.key == "archiveAfter" })
+        // 合并：每项取较新的
+        val remote = MetaDoc(settings = listOf(SettingRec("archiveAfter", "7", 25), SettingRec("ch:a", "{\"x\":1}", 40), SettingRec("aiAutoAnswer", "false", 5)))
+        val m = MetaSync.merge(d2, remote, 50)
+        val by = m.doc.settings.associateBy { it.key }
+        assertEquals("3", by["archiveAfter"]!!.value)
+        assertFalse("较新的修改让删掉的渠道回来", by["ch:a"]!!.deleted)
+        assertEquals("false", by["aiAutoAnswer"]!!.value)
+        assertEquals(m.doc, MetaSync.fromJson(MetaSync.toJson(m.doc)))
+    }
+
+    private fun wipeDevice() {
+        for (n in listOf("settings", "secure", "secure_plain")) app.getSharedPreferences(n, Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @Test fun preferencesChannelsAndNotebookMapSyncWithoutKeys() = runBlocking {
+        val repo = app.repo
+        waitInit(repo)
+        repo.completeSubjectSetup(listOf("高等数学"))
+        val sid = repo.subjectByName("高等数学")!!.id
+        val p = repo.prefs
+        p.archiveAfter = 5
+        p.aiAutoAnswer = false
+        p.aiAutoRead = false
+        p.reminderMinuteOfDay = 21L * 60 + 15
+        p.upsertChannel(AiChannel("ch-x", "DeepSeek", "https://api.deepseek.com/v1", listOf("deepseek-chat", "deepseek-vl"), listOf("deepseek-chat"), vision = false, ok = true, latencyMs = 321))
+        p.setChannelKey("ch-x", "sk-super-secret-123")
+        p.aiDefaultMode = "fixed"; p.selectModel("ch-x", "deepseek-chat")
+        p.notebookMap = JSONObject().put(sid, "notebooks/nb-1").toString()
+        p.notebookMeta = JSONObject().put(sid, JSONObject().put("idx", 2).put("count", 17)).toString()
+        p.davUser = "me@example.com"; p.setDavPass("dav-pass-xyz")
+        val mem = CloudSyncTest.MemFolder()
+        repo.syncWith(VersionedStore(mem))
+        val (name, doc) = metaIn(mem)!!
+        val raw = String(mem.get(name))
+        assertFalse("密钥不进同步文件", raw.contains("sk-super-secret-123"))
+        assertFalse("同步后端的账号密码不进同步文件", raw.contains("dav-pass-xyz") || raw.contains("me@example.com"))
+        assertFalse("本机测试结果不同步", raw.contains("latencyMs"))
+        val keys = doc.settings.map { it.key }.toSet()
+        assertTrue(keys.containsAll(listOf("archiveAfter", "aiAutoAnswer", "aiAutoRead", "remindMin", "aiDefaultMode", "aiFixedModel", "ch:ch-x", "nb:$sid")))
+
+        // 另一台全新设备：设置、渠道（没有密钥）、笔记本映射都过来
+        wipeDevice()
+        val other = Repo(app)
+        waitInit(other)
+        assertEquals(3, other.prefs.archiveAfter)
+        other.syncWith(VersionedStore(mem))
+        val q = other.prefs
+        assertEquals(5, q.archiveAfter)
+        assertFalse(q.aiAutoAnswer); assertFalse(q.aiAutoRead)
+        assertEquals(21L * 60 + 15, q.reminderMinuteOfDay)
+        val ch = q.channel("ch-x")!!
+        assertEquals("DeepSeek", ch.name); assertEquals("https://api.deepseek.com/v1", ch.baseUrl)
+        assertEquals(listOf("deepseek-chat"), ch.usableModels); assertEquals(false, ch.vision)
+        assertEquals("", q.channelKey("ch-x"))
+        assertTrue("缺密钥时提示「这台设备还没填密钥」", q.channelFromSync("ch-x"))
+        assertEquals("fixed", q.aiDefaultMode); assertEquals("ch-x|deepseek-chat", q.aiSelectedRef)
+        assertEquals("notebooks/nb-1", JSONObject(q.notebookMap).getString(sid))
+        assertEquals(17, JSONObject(q.notebookMeta).getJSONObject(sid).getInt("count"))
+        assertEquals("", q.davUser)
+        // 这台设备上新改一项 → 传回去，原设备拉到
+        q.aiAutoTag = false
+        other.syncWith(VersionedStore(mem))
+        assertTrue(metaIn(mem)!!.second.settings.any { it.key == "aiAutoTag" && it.value == "false" })
+        // 删除渠道：墓碑同步
+        q.deleteChannel("ch-x")
+        other.syncWith(VersionedStore(mem))
+        assertTrue(metaIn(mem)!!.second.settings.first { it.key == "ch:ch-x" }.deleted)
+    }
+
+    @Test fun backupCarriesSettingsButNotKeys() = runBlocking {
+        val repo = app.repo
+        waitInit(repo)
+        repo.prefs.archiveAfter = 0
+        repo.prefs.upsertChannel(AiChannel("ch-b", "Kimi", "https://api.moonshot.cn/v1", listOf("kimi"), listOf("kimi")))
+        repo.prefs.setChannelKey("ch-b", "sk-backup-secret")
+        val bytes = repo.backupJson(includeImages = false)
+        val txt = String(bytes)
+        assertFalse(txt.contains("sk-backup-secret"))
+        assertTrue(JSONObject(txt).getJSONArray("settings").length() >= 2)
+        wipeDevice()
+        val fresh = Repo(app)
+        waitInit(fresh)
+        fresh.importJson(bytes)
+        assertEquals(0, fresh.prefs.archiveAfter)
+        assertEquals("Kimi", fresh.prefs.channel("ch-b")!!.name)
+        assertEquals("", fresh.prefs.channelKey("ch-b"))
     }
 }

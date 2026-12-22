@@ -21,9 +21,17 @@ data class ExamRec(
     fun sameContent(e: Exam) = e.id == id && e.name == name && e.date == date && e.subjects == subjects && e.start == start
 }
 
-/** 科目 + 考试的全部记录（含墓碑），记录按 id 排好，方便比较。 */
-data class MetaDoc(val subjects: List<SubjectRec> = emptyList(), val exams: List<ExamRec> = emptyList()) {
-    fun norm() = MetaDoc(subjects.sortedBy { it.id }, exams.sortedBy { it.id })
+/**
+ * 一项设置的同步记录（0.5.4「全部同步」）。[key] 例如 `archiveAfter`、`ch:<渠道 id>`、`nb:<科目 id>`；[value] 统一存成字符串
+ * （布尔 "true"/"false"，数字十进制，复杂的是 JSON）。动态项（渠道、笔记本映射）删除时留墓碑。
+ */
+data class SettingRec(val key: String, val value: String, val updatedAt: Long, val deletedAt: Long = 0L) {
+    val deleted: Boolean get() = deletedAt > 0L
+}
+
+/** 科目 + 考试 + 设置的全部记录（含墓碑），记录按 id / key 排好，方便比较。 */
+data class MetaDoc(val subjects: List<SubjectRec> = emptyList(), val exams: List<ExamRec> = emptyList(), val settings: List<SettingRec> = emptyList()) {
+    fun norm() = MetaDoc(subjects.sortedBy { it.id }, exams.sortedBy { it.id }, settings.sortedBy { it.key })
 }
 
 /**
@@ -47,8 +55,12 @@ object MetaSync {
         l.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("date", it.date).put("subjects", JSONArray(it.subjects)).put("start", it.start).put("updatedAt", it.updatedAt).put("deletedAt", it.deletedAt)) }
     }
 
+    fun settingsJson(l: List<SettingRec>): JSONArray = JSONArray().apply {
+        l.forEach { put(JSONObject().put("k", it.key).put("v", it.value).put("updatedAt", it.updatedAt).put("deletedAt", it.deletedAt)) }
+    }
+
     fun toJson(d: MetaDoc): JSONObject = d.norm().let { n ->
-        JSONObject().put("v", VERSION).put("subjects", subjectsJson(n.subjects)).put("exams", examsJson(n.exams))
+        JSONObject().put("v", VERSION).put("subjects", subjectsJson(n.subjects)).put("exams", examsJson(n.exams)).put("settings", settingsJson(n.settings))
     }
 
     /** 读 [o] 里的 "subjects" / "exams" 两个数组（云端设置文件和备份文件同一格式）。看不懂的条目跳过。 */
@@ -75,7 +87,16 @@ object MetaSync {
                     e.optLong("start"), e.optLong("updatedAt"), e.optLong("deletedAt"))
             }
         }
-        return MetaDoc(subs, exams).norm()
+        val sets = ArrayList<SettingRec>()
+        o.optJSONArray("settings")?.let { a ->
+            for (i in 0 until a.length()) {
+                val e = a.optJSONObject(i) ?: continue
+                val k = e.optString("k")
+                if (k.isEmpty() || sets.any { it.key == k }) continue
+                sets += SettingRec(k, e.optString("v"), e.optLong("updatedAt"), e.optLong("deletedAt"))
+            }
+        }
+        return MetaDoc(subs, exams, sets).norm()
     }
 
     fun encode(d: MetaDoc): String = toJson(d).toString()
@@ -88,7 +109,7 @@ object MetaSync {
         val sIds = doc.subjects.map { it.id }.toSet(); val eIds = doc.exams.map { it.id }.toSet()
         val addS = subjects.mapIndexedNotNull { i, s -> if (s.id in sIds) null else SubjectRec(s.id, s.name, i, 0L, 0L) }
         val addE = exams.filter { it.id !in eIds }.map { ExamRec(it.id, it.name, it.date, it.subjects, it.start, 0L) }
-        return if (addS.isEmpty() && addE.isEmpty()) doc.norm() else MetaDoc(doc.subjects + addS, doc.exams + addE).norm()
+        return if (addS.isEmpty() && addE.isEmpty()) doc.norm() else MetaDoc(doc.subjects + addS, doc.exams + addE, doc.settings).norm()
     }
 
     /** 科目列表改成 [list]：新加的、改名的、挪了位置的打上 [now]；不在列表里的变墓碑。 */
@@ -104,7 +125,7 @@ object MetaSync {
         }
         val ids = list.map { it.id }.toSet()
         for (r in doc.subjects) if (!r.deleted && r.id !in ids) by[r.id] = r.copy(updatedAt = now, deletedAt = now)
-        return MetaDoc(by.values.toList(), doc.exams).norm()
+        return MetaDoc(by.values.toList(), doc.exams, doc.settings).norm()
     }
 
     /** 考试列表改成 [list]：新加的、内容变了的打上 [now]；不在列表里的变墓碑。 */
@@ -116,7 +137,30 @@ object MetaSync {
         }
         val ids = list.map { it.id }.toSet()
         for (r in doc.exams) if (!r.deleted && r.id !in ids) by[r.id] = r.copy(updatedAt = now, deletedAt = now)
-        return MetaDoc(doc.subjects, by.values.toList()).norm()
+        return MetaDoc(doc.subjects, by.values.toList(), doc.settings).norm()
+    }
+
+    /**
+     * 设置改成 [current]（这台设备现在的全部可同步设置）：值变了的打上 [now]。
+     * 没有记录、值又等于默认值（[defaults]）的不建记录——从没改过的设置不去覆盖别的设备。
+     * 动态项（key 带「:」，渠道 / 笔记本映射）不在 [current] 里了就变墓碑。
+     */
+    fun stampSettings(doc: MetaDoc, current: Map<String, String>, defaults: Map<String, String>, now: Long): MetaDoc {
+        val by = LinkedHashMap<String, SettingRec>(); doc.settings.forEach { by[it.key] = it }
+        for ((k, v) in current) {
+            val r = by[k]
+            if (r == null) { if (defaults[k] != v) by[k] = SettingRec(k, v, now) }
+            else if (r.deleted || r.value != v) by[k] = SettingRec(k, v, now)
+        }
+        for (r in doc.settings) if (!r.deleted && r.key.contains(':') && r.key !in current) by[r.key] = r.copy(updatedAt = now, deletedAt = now)
+        return MetaDoc(doc.subjects, doc.exams, by.values.toList()).norm()
+    }
+
+    /** 0.5.4 以前就有的动态项（渠道、笔记本映射）补一条 updatedAt = 0 的记录；固定设置只有改过（≠ 默认）才补。 */
+    fun withLegacySettings(doc: MetaDoc, current: Map<String, String>, defaults: Map<String, String>): MetaDoc {
+        val have = doc.settings.map { it.key }.toSet()
+        val add = current.filter { (k, v) -> k !in have && (k.contains(':') || defaults[k] != v) }.map { (k, v) -> SettingRec(k, v, 0L) }
+        return if (add.isEmpty()) doc else MetaDoc(doc.subjects, doc.exams, doc.settings + add).norm()
     }
 
     /** 记录 → 界面用的科目列表（按位置，同位置按创建时间、id）。 */
@@ -158,7 +202,9 @@ object MetaSync {
         }
         val le = local.exams.associateBy { it.id }; val re = remote.exams.associateBy { it.id }
         val exams = (le.keys + re.keys).map { id -> newer(le[id], re[id], { it.updatedAt }, { it.deleted }, { examsJson(listOf(it)).toString() }) }
-        val doc = MetaDoc(subs, exams).norm()
+        val lt = local.settings.associateBy { it.key }; val rt = remote.settings.associateBy { it.key }
+        val sets = (lt.keys + rt.keys).map { k -> newer(lt[k], rt[k], { it.updatedAt }, { it.deleted }, { it.value }) }
+        val doc = MetaDoc(subs, exams, sets).norm()
         return Merge(doc, remap, doc != local.norm(), doc != remote.norm())
     }
 }

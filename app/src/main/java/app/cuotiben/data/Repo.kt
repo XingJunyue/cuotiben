@@ -684,7 +684,11 @@ class Repo(private val ctx: Context) {
         if (m.remoteChanged) prefs.metaDirty = true
         if (MetaSync.liveSubjects(m.doc).isNotEmpty() && !prefs.subjectsSetupDone) prefs.subjectsSetupDone = true
         if (prefs.lastSubjectId.isNotEmpty() && subjectById(prefs.lastSubjectId) == null) prefs.lastSubjectId = m.remap[prefs.lastSubjectId]?.takeIf { subjectById(it) != null } ?: ""
-        if (m.localChanged) refreshWidget()
+        if (m.localChanged) {
+            refreshWidget()
+            // 别的设备改了提醒时间 / 开关：按新设置重排
+            runCatching { app.cuotiben.Reminder.schedule(ctx) }
+        }
         return m.remap
     }
 
