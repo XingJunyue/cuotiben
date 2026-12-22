@@ -78,13 +78,14 @@ class Repo(private val ctx: Context) {
 
     // ——————————————— 科目 ———————————————
 
-    private val subjLock = Any()
     /** 科目列表（Compose 可观察）。 */
     val subjects: List<Subject> get() = prefs.subjects
     var subjectsInitDone by androidx.compose.runtime.mutableStateOf(false)
         private set
     /** 全新安装：初始化完、列表为空、还没勾过课程 → 显示一次性课程勾选。 */
-    val subjectsNeedSetup: Boolean get() = subjectsInitDone && !prefs.subjectsSetupDone && prefs.subjects.isEmpty()
+    val subjectsNeedSetup: Boolean get() = subjectsInitDone && !prefs.subjectsSetupDone && prefs.subjects.isEmpty() && !waitingForCloudSubjects
+    /** 0.5.4：已开同步、第一次同步还没结束（也没出错）：先等云端的科目，不急着弹课程勾选。 */
+    private val waitingForCloudSubjects: Boolean get() = prefs.syncReady && prefs.lastSync == 0L && prefs.syncError.isEmpty()
     /** 保存后 AI 归类留下的提示，按题目 id。 */
     val aiNotes = androidx.compose.runtime.mutableStateMapOf<String, AiNote>()
     /** 给界面的一次性轻提示（MainActivity 收集后弹出）。 */
@@ -98,7 +99,7 @@ class Repo(private val ctx: Context) {
         subjectsInitDone = true
     } }
 
-    private fun <T> editSubjects(f: (List<Subject>) -> Pair<List<Subject>, T>): T = synchronized(subjLock) {
+    private fun <T> editSubjects(f: (List<Subject>) -> Pair<List<Subject>, T>): T = prefs.withMetaLock {
         val (n, r) = f(prefs.subjects)
         prefs.subjectsJson = Subjects.encode(n)
         r
@@ -123,7 +124,7 @@ class Repo(private val ctx: Context) {
         val n = Subjects.norm(name)
         if (n.isEmpty()) return null
         return editSubjects<Subject?> { l -> if (Subjects.findByName(l, n) != null) Pair(l, null) else Subjects.add(l, n) }
-            ?.also { prefs.subjectsSetupDone = true }
+            ?.also { prefs.subjectsSetupDone = true; requestSync() }
     }
 
     /** 全新安装的一次性勾选。 */
@@ -132,9 +133,10 @@ class Repo(private val ctx: Context) {
         editSubjects { l -> picked.fold(l) { acc, n -> Subjects.add(acc, n).first } to Unit }
         prefs.subjectsSetupDone = true
         if (prefs.lastSubjectId.isEmpty()) prefs.lastSubjectId = prefs.subjects.firstOrNull()?.id ?: ""
+        requestSync()
     }
 
-    fun moveSubject(id: String, delta: Int) { editSubjects { Subjects.move(it, id, delta) to Unit } }
+    fun moveSubject(id: String, delta: Int) { editSubjects { Subjects.move(it, id, delta) to Unit }; requestSync() }
 
     /** 改名：id 不变（笔记本映射跟着 id 走），题目上的显示名批量更新。重名/空名返回 false。 */
     suspend fun renameSubject(id: String, newName: String): Boolean = withContext(Dispatchers.IO) {
@@ -184,6 +186,7 @@ class Repo(private val ctx: Context) {
         }
         prefs.notebookMap = JSONObject(prefs.notebookMap).apply { remove(id) }.toString()
         prefs.notebookMeta = JSONObject(prefs.notebookMeta).apply { remove(id) }.toString()
+        requestSync()
         true
     }
 
@@ -236,7 +239,10 @@ class Repo(private val ctx: Context) {
         }
         if (s.id != q.subjectId || s.name != q.subject) {
             val cur = dao.get(q.id) ?: return
-            dao.upsert(cur.copy(subjectId = s.id, subject = s.name, dirty = cur.dirty || s.id != q.subjectId))
+            if (s.id != cur.subjectId) {
+                // 并到同名的另一门（0.5.4 同名科目合并）：取那一科的下一个号，改动传回云端
+                dao.upsert(numbered(cur, cur.copy(subjectId = s.id, subject = s.name, updatedAt = maxOf(System.currentTimeMillis(), cur.updatedAt + 1), dirty = true)))
+            } else dao.upsert(cur.copy(subject = s.name))
         }
     }
 
@@ -415,12 +421,14 @@ class Repo(private val ctx: Context) {
     val exams: List<Exam> get() = prefs.exams
 
     fun saveExam(e: Exam) {
-        val l = prefs.exams
-        prefs.examsJson = Exam.encode(if (l.any { it.id == e.id }) l.map { if (it.id == e.id) e else it } else l + e)
-        refreshWidget()
+        prefs.withMetaLock {
+            val l = prefs.exams
+            prefs.examsJson = Exam.encode(if (l.any { it.id == e.id }) l.map { if (it.id == e.id) e else it } else l + e)
+        }
+        requestSync()
     }
 
-    fun deleteExam(id: String) { prefs.examsJson = Exam.encode(prefs.exams.filter { it.id != id }); refreshWidget() }
+    fun deleteExam(id: String) { prefs.withMetaLock { prefs.examsJson = Exam.encode(prefs.exams.filter { it.id != id }) }; requestSync() }
 
     /** 桌面小组件刷新（没有放小组件时什么也不做）。 */
     fun refreshWidget() { scope.launch { runCatching { app.cuotiben.widget.CuotiWidget.refresh(ctx) } } }
@@ -551,7 +559,7 @@ class Repo(private val ctx: Context) {
         val have = dest.list().associateBy { it.name }
         var n = 0
         for (f in src.list()) {
-            val known = f.name.startsWith("q_") || f.name.startsWith("img_") || f.name.startsWith("f_") || f.name.startsWith("fimg_")
+            val known = f.name.startsWith("q_") || f.name.startsWith("img_") || f.name.startsWith("f_") || f.name.startsWith("fimg_") || f.name == MetaSync.FILE
             if (!known) continue
             val d = have[f.name]
             if (d != null && f.updatedAt <= d.updatedAt) continue
@@ -593,6 +601,8 @@ class Repo(private val ctx: Context) {
     private suspend fun syncDrive(drive: DriveApi) {
         val remote = drive.list()
         val byName = remote.associateBy { it.name }
+        // 0.5.4：先拉科目/考试并合并（题目进来时科目已在列表里）
+        val remap = pullMeta(drive, byName[MetaSync.FILE])
         val local = dao.allIncludingDeleted().associateBy { it.id }
         for (f in remote) {
             if (!f.name.startsWith("q_") || !f.name.endsWith(".json")) continue
@@ -619,6 +629,9 @@ class Repo(private val ctx: Context) {
                 }
             } else if (l.driveFileId == null) dao.upsert(l.copy(driveFileId = f.id))
         }
+        // 同名科目并成一门：本机还挂在被并掉那门下的题挪过去；科目被别的设备删了的题把科目找回来
+        migrateMerged(remap)
+        adoptOrphans()
         // 拉下来的题没号或撞号：这一科按记录时间重排（各台设备算出来一样），随后一起传上去
         renumber()
         for (q in dao.dirty()) {
@@ -654,6 +667,68 @@ class Repo(private val ctx: Context) {
         }
         // 题目（含存成错题后挪过去的对话）先同步，再同步随手问
         syncFree(drive, remote, byName)
+        pushMeta(drive, byName[MetaSync.FILE])
+    }
+
+    // ——————————————— 0.5.4：科目、考试同步 ———————————————
+
+    /** 把 [remote] 合并进本机科目/考试并落地；返回同名合并的 id 映射（被并掉 → 留下）。 */
+    private fun mergeMeta(remote: MetaDoc): Map<String, String> {
+        val m = prefs.withMetaLock {
+            val m = MetaSync.merge(prefs.metaDoc(), remote, prefs.clock())
+            if (m.localChanged) prefs.applyMetaDoc(m.doc)
+            m
+        }
+        if (m.remoteChanged) prefs.metaDirty = true
+        if (MetaSync.liveSubjects(m.doc).isNotEmpty() && !prefs.subjectsSetupDone) prefs.subjectsSetupDone = true
+        if (prefs.lastSubjectId.isNotEmpty() && subjectById(prefs.lastSubjectId) == null) prefs.lastSubjectId = m.remap[prefs.lastSubjectId]?.takeIf { subjectById(it) != null } ?: ""
+        if (m.localChanged) refreshWidget()
+        return m.remap
+    }
+
+    /** 云端没有设置文件（第一次）：标脏，结束时把本机全部传上去。 */
+    private fun pullMeta(store: CloudStore, f: CloudFile?): Map<String, String> {
+        if (f == null) { prefs.metaDirty = true; return emptyMap() }
+        // 文件坏了（看不懂）：当作没有，用本机的覆盖上去
+        val doc = runCatching { MetaSync.fromJson(JSONObject(String(store.download(f.id)))) }
+            .getOrElse { e -> if (e is java.io.IOException) throw e; prefs.metaDirty = true; return emptyMap() }
+        return mergeMeta(doc)
+    }
+
+    private fun pushMeta(store: CloudStore, f: CloudFile?) {
+        if (!prefs.metaDirty && f != null) return
+        val rev = prefs.metaRev
+        val body = MetaSync.encode(prefs.metaDoc()).toByteArray()
+        // 修改时间要比云端那份新（按文件名记时间的后端靠它挑最新版本）
+        val ts = maxOf(System.currentTimeMillis(), (f?.updatedAt ?: 0L) + 1)
+        store.put(f?.id, MetaSync.FILE, "application/json", body, ts)
+        if (prefs.metaRev == rev) prefs.metaDirty = false
+    }
+
+    /** 同名科目合并后：挂在被并掉那门下的题挪到留下的那门（取那一科的下一个号），笔记本映射、上次用的科目跟着走。 */
+    private suspend fun migrateMerged(remap: Map<String, String>) {
+        if (remap.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val qs = dao.allIncludingDeleted().filter { !it.deleted && it.subjectId in remap }.sortedWith(compareBy<Question>({ it.createdAt }, { it.id }))
+        for (q in qs) {
+            val to = subjectById(remap.getValue(q.subjectId)) ?: continue
+            val mirrored = q.notebookPending || q.notebookSource != null
+            dao.upsert(numbered(q, q.copy(subjectId = to.id, subject = to.name, updatedAt = maxOf(now, q.updatedAt + 1), dirty = true)).copy(
+                notebookPending = prefs.notebookEnabled && mirrored, notebookSource = if (prefs.notebookEnabled && mirrored) null else q.notebookSource))
+        }
+        val map = JSONObject(prefs.notebookMap); val meta = JSONObject(prefs.notebookMeta)
+        for ((from, to) in remap) {
+            if (map.has(from) && !map.has(to)) { map.put(to, map.get(from)); meta.opt(from)?.let { meta.put(to, it) } }
+            map.remove(from); meta.remove(from)
+        }
+        prefs.notebookMap = map.toString(); prefs.notebookMeta = meta.toString()
+        remap[prefs.lastSubjectId]?.let { prefs.lastSubjectId = it }
+    }
+
+    /** 题目的科目不在列表里（别的设备删了科目、这台离线时又记了题）：把科目找回来，题不丢。 */
+    private suspend fun adoptOrphans() {
+        val ids = prefs.subjects.map { it.id }.toSet()
+        for (q in dao.all()) if (q.subjectId.isNotEmpty() && q.subjectId !in ids) adoptSubject(q)
     }
 
     /** 随手问的同步：拉下比本机新的（含墓碑），再推本机改过的。见 [FreeChat]。 */
@@ -1697,7 +1772,10 @@ class Repo(private val ctx: Context) {
             }
             free.put(o)
         }
+        // 0.5.4：科目和考试（含墓碑，导入时按同样的规则合并）
+        val meta = MetaSync.toJson(prefs.metaDoc())
         JSONObject().put("app", "cuotiben").put("version", Codec.VERSION).put("exportedAt", System.currentTimeMillis())
+            .put("subjects", meta.getJSONArray("subjects")).put("exams", meta.getJSONArray("exams"))
             .put("questions", arr).put("freeChats", free).toString(1).toByteArray()
     }
 
@@ -1707,6 +1785,8 @@ class Repo(private val ctx: Context) {
         require(root.optString("app") == "cuotiben") { "不是错题本的备份文件" }
         val arr = root.getJSONArray("questions")
         var n = 0; var skip = 0
+        // 0.5.4：先合并科目和考试（旧备份没有这两项就跳过）
+        val remap = if (root.has("subjects") || root.has("exams")) mergeMeta(MetaSync.fromJson(root)).also { prefs.metaDirty = true } else emptyMap()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val existing = dao.get(o.getString("id"))
@@ -1733,6 +1813,7 @@ class Repo(private val ctx: Context) {
             dao.get(q.id)?.let { cur -> val fixed = numberOnArrival(cur); if (fixed.serial != cur.serial) dao.setNo(cur.id, fixed.serial) }
             n++
         }
+        migrateMerged(remap)
         val free = root.optJSONArray("freeChats") ?: JSONArray()
         for (i in 0 until free.length()) {
             val o = free.getJSONObject(i)

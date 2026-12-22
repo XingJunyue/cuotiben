@@ -57,16 +57,21 @@ class LaunchSmokeTest {
         assertEquals(Prefs.DEFAULT_ACCOUNT, app.repo.prefs.account)
         assertEquals("cuotiben-518008", app.repo.prefs.gcpProject)
         // 全新安装：先出一次性课程勾选（盖在主界面上，主界面照常组合）
-        compose.waitUntil(5000) { app.repo.subjectsInitDone }
+        // 初始化在 IO 线程、状态从后台写入，CI 机器慢时重组会晚几帧：等到具体节点出来再断言（build 36 偶发失败）
+        fun nodes(t: String) = compose.onAllNodesWithText(t, useUnmergedTree = true).fetchSemanticsNodes()
+        compose.waitUntil(20_000) { app.repo.subjectsInitDone }
         compose.waitForIdle()
         assertTrue("应先显示课程勾选", app.repo.subjectsNeedSetup)
-        assertTrue("课程勾选没出来", compose.onAllNodesWithText("这学期有哪些课？", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue("底栏没出来", compose.onAllNodesWithText("我的", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        runCatching { compose.waitUntil(20_000) { nodes("这学期有哪些课？").isNotEmpty() } }
+        assertTrue("课程勾选没出来", nodes("这学期有哪些课？").isNotEmpty())
+        runCatching { compose.waitUntil(10_000) { nodes("我的").isNotEmpty() } }
+        assertTrue("底栏没出来", nodes("我的").isNotEmpty())
         cycleTabs("setup")
         compose.runOnIdle { app.repo.completeSubjectSetup(listOf("高等数学", "线性代数", "其他")) }
         compose.waitForIdle()
         assertFalse(app.repo.subjectsNeedSetup)
-        assertTrue("勾选后应消失", compose.onAllNodesWithText("这学期有哪些课？", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        runCatching { compose.waitUntil(20_000) { nodes("这学期有哪些课？").isEmpty() } }
+        assertTrue("勾选后应消失", nodes("这学期有哪些课？").isEmpty())
         // 笔记本按科目 id 映射
         val sid = app.repo.subjectByName("高等数学")!!.id
         app.repo.prefs.notebookMap = "{\"$sid\":\"notebooks/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab\"}"

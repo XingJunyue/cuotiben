@@ -78,7 +78,7 @@ class Prefs(ctx: Context) {
     var notebookUrlTemplate: String get() = _nbUrl.v; set(x) = _nbUrl.set(x.trim())
     // —— 科目（用户自管；id 不变，名字可改）——
     private val _subjects = S("subjects", "") // JSON [{id,name}]；空串 = 还没初始化
-    var subjectsJson: String get() = _subjects.v; set(x) = _subjects.set(x)
+    var subjectsJson: String get() = _subjects.v; set(x) = setLists(subjects = x)
     val subjects: List<Subject> get() = Subjects.decode(subjectsJson)
     private val _subjectsSetup = B("subjectsSetup", false) // 全新安装的一次性课程勾选已完成
     var subjectsSetupDone: Boolean get() = _subjectsSetup.v; set(x) = _subjectsSetup.set(x)
@@ -265,13 +265,51 @@ class Prefs(ctx: Context) {
 
     // —— 0.2.0：多场考试（JSON 列表，见 [Exam]）——
     private val _exams = S("exams", "")
-    var examsJson: String get() = _exams.v; set(x) = _exams.set(x)
+    var examsJson: String get() = _exams.v; set(x) = setLists(exams = x)
     val exams: List<Exam> get() = Exam.decode(examsJson)
     private val _examsMigrated = B("examsMigrated", false)
 
     // —— 0.2.0：连续答对几次自动归档（0 = 不自动归档）——
     private val _archiveAfter = L("archiveAfter", 3L)
     var archiveAfter: Int get() = _archiveAfter.v.toInt(); set(x) = _archiveAfter.set(x.coerceIn(0, 20).toLong())
+
+    // —— 0.5.4：科目、考试跨设备同步（见 [MetaSync]）——
+    /** 打时间戳用的时钟（测试里换掉）。 */
+    var clock: () -> Long = { System.currentTimeMillis() }
+    private val _meta = S("metaDoc", "") // 科目、考试的同步记录（含墓碑）
+    private val _metaDirty = B("metaDirty", false)
+    /** 本机改过科目/考试，还没传上云端。 */
+    var metaDirty: Boolean get() = _metaDirty.v; set(x) = _metaDirty.set(x)
+    /** 每改一次加一（同步时用来判断上传途中有没有又改）。 */
+    @Volatile var metaRev = 0L
+        private set
+    private val metaLock = Any()
+
+    /** 本机科目/考试的全部同步记录；0.5.4 以前就有、还没记过的按 updatedAt = 0 补上。 */
+    fun metaDoc(): MetaDoc = synchronized(metaLock) { MetaSync.withLegacy(MetaSync.decode(_meta.v), subjects, exams) }
+
+    /** 本地改科目/考试列表：比对前后打时间戳、标脏。 */
+    private fun setLists(subjects: String? = null, exams: String? = null) = synchronized(metaLock) {
+        val before = metaDoc()
+        var doc = before
+        val now = clock()
+        if (subjects != null) { doc = MetaSync.stampSubjects(doc, Subjects.decode(subjects), now); _subjects.set(subjects) }
+        if (exams != null) { doc = MetaSync.stampExams(doc, Exam.decode(exams), now); _exams.set(exams) }
+        if (doc != before || _meta.v.isEmpty()) _meta.set(MetaSync.encode(doc))
+        if (doc != before) { metaRev++; if (!metaDirty) metaDirty = true }
+    }
+
+    /** 合并结果（来自云端或备份）直接落地，不再打时间戳。 */
+    fun applyMetaDoc(doc: MetaDoc) = synchronized(metaLock) {
+        val subs = MetaSync.liveSubjects(doc)
+        if (subs.isNotEmpty() || _subjects.v.isNotEmpty()) _subjects.set(Subjects.encode(subs))
+        _exams.set(Exam.encode(MetaSync.liveExams(doc)))
+        _meta.set(MetaSync.encode(doc))
+        metaRev++
+    }
+
+    /** 在 [f] 里读改科目/考试时不让别处同时改（同步合并用）。 */
+    fun <T> withMetaLock(f: () -> T): T = synchronized(metaLock) { f() }
 
     init {
         // 0.1.x 只有一场考试（examDate/examName/examSubjects）→ 迁移成考试列表里的一场
